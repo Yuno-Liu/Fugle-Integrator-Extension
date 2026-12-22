@@ -44,11 +44,13 @@ describe("SECTIONS 定義", () => {
 
     test("id 不重複，且舊版的區塊 id 全部保留（使用者的折疊偏好）", () => {
         assert.equal(new Set(ids).size, ids.length);
+        // 籌碼三個區塊緊接在基本資料之後
+        assert.deepEqual(ids.slice(0, 5), ["basic", "major", "continuous", "margin", "finance"]);
         for (const id of ["basic", "major", "continuous", "relation", "invest", "rating", "etf", "finance", "related", "capacity"]) assert.ok(ids.includes(id), id);
     });
     test("財務在評等之前；相關個股在最後且預設收合", () => {
         assert.ok(ids.indexOf("finance") < ids.indexOf("rating"));
-        assert.ok(ids.indexOf("revenue") < ids.indexOf("major"));
+        assert.ok(ids.indexOf("margin") < ids.indexOf("revenue"));
         assert.equal(ids.at(-1), "related");
         assert.equal(def("related").defaultOpen, false);
     });

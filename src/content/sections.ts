@@ -113,7 +113,7 @@ const emptyForStock = (stockId: string, message: string): SafeHtml | null => (is
 const ratingCutoff = (now: Date): number => epochDayMonthsAgo(taipeiParts(now), LIMITS.ratingMonths);
 
 /**
- * 預設順序：公司概況與財務（基本資料、財務、營收、估值、股利）→ 籌碼 → 公告與評等 → 關係企業 → 參考清單。
+ * 預設順序：基本資料 → 籌碼（主力、連續買賣超、融資融券）→ 財務（指標、營收、估值、股利）→ 大戶持股 → 公告與評等 → 關係企業 → 參考清單。
  * 📌 lazy 區塊都設定 emptyText：展開後若沒有資料要說明原因，不可讓使用者點開的區塊直接消失。
  */
 export const SECTIONS: readonly SectionDef[] = [
@@ -125,6 +125,37 @@ export const SECTIONS: readonly SectionDef[] = [
         async load(c) {
             const { data, failed } = await loadParts(c, ["basic", "industry", "concept"]);
             return withFailed({ content: basicContent(data.basic ?? null, data.industry ?? [], data.concept ?? []), meta: (data.industry ?? []).join("、") }, failed);
+        },
+    },
+    {
+        id: "major",
+        title: "主力買賣",
+        icon: "💼",
+        defaultOpen: true,
+        emptyText: "暫無主力買賣資料",
+        async load(c) {
+            const major = await c.data("major");
+            return withFailed({ content: majorContent(major), meta: majorMeta(major) }, major.failedDays?.length ? ["major"] : []);
+        },
+    },
+    {
+        id: "continuous",
+        title: "連續買賣超",
+        icon: "🏛️",
+        defaultOpen: true,
+        async load(c) {
+            const market = await c.data("market");
+            return withFailed({ content: continuousContent(market), meta: continuousMeta(market) }, market.failed > 0 ? ["market"] : []);
+        },
+    },
+    {
+        id: "margin",
+        title: "融資融券",
+        icon: "🏦",
+        defaultOpen: true,
+        async load(c) {
+            const margin = await c.data("margin");
+            return { content: marginContent(margin) ?? emptyForStock(c.stockId, "來源沒有融資融券資料，此標的可能不適用信用交易"), meta: marginMeta(margin) };
         },
     },
     {
@@ -176,37 +207,6 @@ export const SECTIONS: readonly SectionDef[] = [
         async load(c) {
             const dividends = await c.data("dividends");
             return { content: dividendContent(dividends, c.now()), meta: dividendMeta(dividends, c.now()) };
-        },
-    },
-    {
-        id: "major",
-        title: "主力買賣",
-        icon: "💼",
-        defaultOpen: true,
-        emptyText: "暫無主力買賣資料",
-        async load(c) {
-            const major = await c.data("major");
-            return withFailed({ content: majorContent(major), meta: majorMeta(major) }, major.failedDays?.length ? ["major"] : []);
-        },
-    },
-    {
-        id: "continuous",
-        title: "連續買賣超",
-        icon: "🏛️",
-        defaultOpen: true,
-        async load(c) {
-            const market = await c.data("market");
-            return withFailed({ content: continuousContent(market), meta: continuousMeta(market) }, market.failed > 0 ? ["market"] : []);
-        },
-    },
-    {
-        id: "margin",
-        title: "融資融券",
-        icon: "🏦",
-        defaultOpen: true,
-        async load(c) {
-            const margin = await c.data("margin");
-            return { content: marginContent(margin) ?? emptyForStock(c.stockId, "來源沒有融資融券資料，此標的可能不適用信用交易"), meta: marginMeta(margin) };
         },
     },
     {
