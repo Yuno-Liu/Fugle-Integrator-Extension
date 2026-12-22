@@ -64,6 +64,8 @@ export interface CardDeps {
     changed(): void;
     /** 擴充功能 context 失效 */
     contextLost(): void;
+    /** 筆記儲存失敗，而且已切換股票或卡片已移除：畫面上不再有這份內容，需另外提示 */
+    noteLost(code: string, text: string): void;
     now(): Date;
 }
 
@@ -891,7 +893,13 @@ export class InfoCard {
         const code = target.dataset.code ?? "";
         if (code !== this.note.code) {
             // 頁面剛切換股票、彈出視窗還沒更新：內容仍屬於上一檔
-            if (type === "input") this.deps.user.saveNote(code, (target as HTMLTextAreaElement).value).catch((error: unknown) => log.warn("儲存筆記失敗：", error));
+            if (type === "input") {
+                const text = (target as HTMLTextAreaElement).value;
+                this.deps.user.saveNote(code, text).catch((error: unknown) => {
+                    log.warn("儲存筆記失敗：", error);
+                    this.deps.noteLost(code, text);
+                });
+            }
             return;
         }
         if (type === "blur") {
@@ -927,7 +935,8 @@ export class InfoCard {
             if (note === this.note && note.text === text) this.setNoteStatus("已儲存");
         } catch (error) {
             log.warn("儲存筆記失敗：", error);
-            if (note === this.note) this.setNoteStatus("⚠ 筆記儲存失敗，請先複製內容再重新整理頁面");
+            if (note === this.note && this.el) this.setNoteStatus("⚠ 筆記儲存失敗，請先複製內容再重新整理頁面");
+            else this.deps.noteLost(note.code, text);
         }
     }
 
