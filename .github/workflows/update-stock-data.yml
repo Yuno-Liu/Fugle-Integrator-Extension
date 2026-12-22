@@ -1,0 +1,78 @@
+name: Update stock data
+
+# 每週以證交所與櫃買中心的公開資料更新 stock-data.json 的個股清單、名稱與股本（分類沿用舊資料）。
+# 擴充功能會自行從 main 下載這個檔案，因此不需要發布新版本。
+on:
+  schedule:
+    # 台北時間週六 07:17（UTC 週五 23:17）：玉山的資料於每日 06:00 更新；避開整點以減少 GitHub 排程延遲
+    - cron: "17 23 * * 5"
+  workflow_dispatch:
+    inputs:
+      full:
+        description: "完整更新分類（約 9,500 次請求、2 小時 40 分鐘；玉山可能拒絕，拒絕時不會改動資料）"
+        type: boolean
+        default: false
+
+# 只有這個工作流程需要寫入 repo；它只使用 Node 內建模組，不安裝也不執行任何 npm 套件
+permissions:
+  contents: write
+
+concurrency:
+  group: update-stock-data
+  cancel-in-progress: false
+
+jobs:
+  update:
+    name: Update stock-data.json
+    runs-on: ubuntu-latest
+    # 一般更新只需數秒；完整更新限制為每秒 1 次請求，約需 2 小時 40 分鐘
+    timeout-minutes: 240
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+
+      # 資料來源異常或拒絕連線時，腳本以結束代碼 1 結束且不寫入檔案，後續步驟不會執行
+      - name: Update
+        env:
+          FULL: ${{ inputs.full }}
+        run: |
+          if [ "$FULL" = "true" ]; then node scripts/update-stock-data.mjs --full; else node scripts/update-stock-data.mjs; fi
+
+      # GITHUB_TOKEN 推送的 commit 不會觸發 CI，因此在提交前另外確認檔案內容
+      - name: Validate
+        run: |
+          node --input-type=module <<'EOF'
+          import assert from "node:assert/strict";
+          import { readFileSync } from "node:fs";
+          const db = JSON.parse(readFileSync("stock-data.json", "utf8"));
+          const codes = db.basicInfo.map((s) => s.股票代碼);
+          const known = new Set(codes);
+          assert.ok(codes.length >= 1900, `個股只有 ${codes.length} 檔`);
+          assert.equal(known.size, codes.length, "個股代碼重複");
+          assert.ok(db.basicInfo.every((s) => /^\d{4}$/.test(s.股票代碼) && s.股票名稱), "個股代碼或名稱錯誤");
+          assert.ok(db.categories.length >= 8000, `分類只有 ${db.categories.length} 筆`);
+          assert.ok(db.categories.every((c) => known.has(c.股票代碼) && c.分類名稱 && ["產業", "概念", "集團"].includes(c.分類類型)), "分類資料錯誤");
+          assert.ok(Array.isArray(db.funds), "缺少 funds");
+          assert.ok(Math.abs(Date.now() - Date.parse(db.generatedAt)) < 2 * 60 * 60 * 1000, "generatedAt 不是這次更新的時間");
+          EOF
+
+      - name: Commit and push
+        run: |
+          if git diff --quiet -- stock-data.json; then
+            echo "stock-data.json 沒有變更"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -- stock-data.json
+          git commit -m "data: 更新股票資料庫（$(TZ=Asia/Taipei date +%F)）"
+          # 更新期間 main 可能已有新的 commit
+          git pull --rebase origin main
+          git push origin HEAD:main
