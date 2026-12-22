@@ -98,6 +98,8 @@ function makeDatasets(replies: Replies, opts: { token?: string; now?: number } =
             tokenReads++;
             return opts.token ?? "";
         },
+        hasPermission: async () => false,
+        holders: { get: () => Promise.reject(new Error("不應呼叫")) },
     });
     return { service, calls: f.calls, tokenReads: () => tokenReads };
 }
@@ -229,7 +231,7 @@ describe("資料集：單一來源", () => {
         await service.get("basic", "2330");
         await service.get("basic", "2330");
         assert.equal(calls.length, 1);
-        await service.get("basic", "2330", true);
+        await service.get("basic", "2330", { force: true });
         assert.equal(calls.length, 2);
     });
 });
@@ -372,6 +374,7 @@ describe("資料集：主力買賣", () => {
         const r = await service.get("major", "2330");
         assert.equal(r.data.periods[0], null);
         assert.equal(r.data.periods[2]?.ratio, -17.84);
+        assert.deepEqual(r.data.failedDays, [1], "備援失敗視為載入失敗，不是沒有資料");
     });
 });
 
@@ -443,6 +446,22 @@ describe("資料集：全市場快照", () => {
         assert.equal(r.data.foreignHoldPct, null);
         assert.equal(r.data.foreign, null);
         assert.equal(r.data.nav.value, 248.05);
+    });
+
+    test("snapshots：多檔共用同一次清單載入，不逐檔重抓", async () => {
+        const { service, calls } = makeDatasets(allRoutes());
+        const list = await service.snapshots(["2303", "0050", "2330"]);
+        assert.equal(calls.length, Object.keys(MARKET_LISTS).length);
+        assert.deepEqual(
+            list.map((s) => [s.foreignHoldPct, s.isFund]),
+            [
+                [38.6, false],
+                [2.75, true],
+                [68.31, false],
+            ]
+        );
+        await service.get("market", "2454");
+        assert.equal(calls.length, Object.keys(MARKET_LISTS).length, "之後查詢單檔也直接使用快取");
     });
 
     test("全部清單失敗 → 拒絕", async () => {
@@ -525,13 +544,14 @@ describe("股票資料庫服務", () => {
         assert.deepEqual(JSON.parse(cached.body), remoteDb());
     });
 
-    test("遠端快取仍新鮮 → 直接使用，不讀內建版也不下載", async () => {
+    test("遠端快取仍新鮮 → 與內建版比較後使用快取，不下載", async () => {
         const storage = new FakeCacheStorage();
         await seedRemote(storage, remoteDb(), NOW - 60_000);
-        const { svc, calls } = makeStockDb({ bundled: { body: bundledDb() }, remote: { body: remoteDb() } }, { storage });
+        const { svc, bundledCalls, remoteCalls } = makeStockDb({ bundled: { body: bundledDb() }, remote: { body: remoteDb() } }, { storage });
         const index = await svc.getIndex();
         await svc.settled();
-        assert.equal(calls.length, 0);
+        assert.equal(bundledCalls(), 1, "必須讀取內建版，才能在升級後採用較新的一份");
+        assert.equal(remoteCalls(), 0);
         assert.equal(index.getStock("7777")?.name, "遠端新股");
     });
 
@@ -539,10 +559,10 @@ describe("股票資料庫服務", () => {
         const storage = new FakeCacheStorage();
         const oldDb = bundledDb(); // 舊的遠端版本（沒有 7777）
         await seedRemote(storage, oldDb, NOW - DAY - 1);
-        const { svc, bundledCalls, remoteCalls } = makeStockDb({ bundled: { body: bundledDb() }, remote: { body: remoteDb() } }, { storage });
+        const { svc, remoteCalls } = makeStockDb({ bundled: { body: bundledDb() }, remote: { body: remoteDb() } }, { storage });
         const first = await svc.getIndex();
         assert.equal(first.getStock("7777"), null);
-        assert.equal(bundledCalls(), 0, "有快取時不讀內建版");
+        assert.equal((await svc.status()).source, "remote", "兩者時間相同時採用快取");
 
         await svc.settled();
         assert.equal(remoteCalls(), 1);
@@ -639,16 +659,19 @@ describe("股票資料庫服務", () => {
 // ============================================================================
 
 interface Recorder {
-    datasetCalls: Array<[string, string, boolean]>;
+    datasetCalls: Array<[string, string, unknown]>;
     related: unknown[][];
     members: unknown[][];
     search: unknown[][];
     cleared: number;
     opened: number;
+    db: string[];
 }
 
-function stubServices(overrides: { datasetResult?: () => Promise<unknown>; index?: StockIndex } = {}) {
-    const rec: Recorder = { datasetCalls: [], related: [], members: [], search: [], cleared: 0, opened: 0 };
+const DB_STATUS = { generatedAt: null, categoriesAt: null, fetchedAt: null, source: "bundled", stocks: 1, categories: 1 };
+
+function stubServices(overrides: { datasetResult?: () => Promise<unknown>; index?: StockIndex; dbFails?: boolean } = {}) {
+    const rec: Recorder = { datasetCalls: [], related: [], members: [], search: [], cleared: 0, opened: 0, db: [] };
     const fakeIndex = {
         related: (...args: unknown[]) => {
             rec.related.push(args);
@@ -662,20 +685,36 @@ function stubServices(overrides: { datasetResult?: () => Promise<unknown>; index
             rec.search.push(args);
             return { stocks: [], categories: [] };
         },
+        lookup: (codes: string[]) => codes.filter((c) => c === "2330").map((code) => ({ code, name: "台積電", capital: 2593.24 })),
     };
     const services: RouterServices = {
         datasets: {
-            get: async (name: string, stockId: string, force = false) => {
-                rec.datasetCalls.push([name, stockId, force]);
+            get: async (name: string, stockId: string, options: unknown) => {
+                rec.datasetCalls.push([name, stockId, options]);
                 return overrides.datasetResult ? overrides.datasetResult() : { data: { name }, meta: { fetchedAt: NOW, stale: false } };
             },
+            snapshots: async (codes: string[]) => codes.map((code) => ({ snapshotOf: code })),
         } as unknown as DatasetService,
-        stockDb: { getIndex: async () => overrides.index ?? fakeIndex } as unknown as StockDbService,
+        stockDb: {
+            getIndex: async () => {
+                if (overrides.dbFails) throw new Error("股票資料庫載入失敗");
+                return overrides.index ?? fakeIndex;
+            },
+            status: async () => DB_STATUS,
+            refresh: async () => {
+                rec.db.push("refresh");
+                return true;
+            },
+            reset: async () => {
+                rec.db.push("reset");
+            },
+        } as unknown as StockDbService,
         cache: {
             clear: async () => {
                 rec.cleared++;
             },
         } as unknown as JsonCache,
+        checkToken: async () => false,
         openOptions: async () => {
             rec.opened++;
         },
@@ -685,14 +724,14 @@ function stubServices(overrides: { datasetResult?: () => Promise<unknown>; index
 }
 
 describe("訊息路由 route()", () => {
-    test("dataset：轉交資料集服務，force 預設 false", async () => {
+    test("dataset：轉交資料集服務（force 預設 false，freshAfter 有值才帶入）", async () => {
         const { services, rec } = stubServices();
         const res = await route({ type: "dataset", name: "basic", stockId: "2330" }, services);
         assert.deepEqual(res, { data: { name: "basic" }, meta: { fetchedAt: NOW, stale: false } });
-        await route({ type: "dataset", name: "market", stockId: "00878", force: true }, services);
+        await route({ type: "dataset", name: "market", stockId: "00878", force: true, freshAfter: 123 }, services);
         assert.deepEqual(rec.datasetCalls, [
-            ["basic", "2330", false],
-            ["market", "00878", true],
+            ["basic", "2330", { force: false }],
+            ["market", "00878", { force: true, freshAfter: 123 }],
         ]);
     });
 
@@ -722,9 +761,44 @@ describe("訊息路由 route()", () => {
         assert.deepEqual(rec.search, [["台積", LIMITS.searchStocks, LIMITS.searchCategories]]);
     });
 
+    test("stocks：依輸入順序查名稱，查無者略過", async () => {
+        const { services } = stubServices();
+        assert.deepEqual(await route({ type: "stocks", codes: ["9999", "2330"] }, services), [{ code: "2330", name: "台積電", capital: 2593.24 }]);
+    });
+
+    test("compare：保留輸入順序；資料庫查無的代碼以代碼作為名稱", async () => {
+        const { services } = stubServices();
+        assert.deepEqual(await route({ type: "compare", codes: ["9999", "2330"] }, services), [
+            { code: "9999", name: "9999", capital: 0, market: { snapshotOf: "9999" } },
+            { code: "2330", name: "台積電", capital: 2593.24, market: { snapshotOf: "2330" } },
+        ]);
+    });
+
+    test("compare：股票資料庫無法載入時仍可比較", async () => {
+        const { services } = stubServices({ dbFails: true });
+        const res = (await route({ type: "compare", codes: ["2330"] }, services)) as Array<{ name: string }>;
+        assert.equal(res[0]?.name, "2330");
+    });
+
+    test("dbStatus / refreshDb：回傳狀態與是否更新", async () => {
+        const { services, rec } = stubServices();
+        assert.deepEqual(await route({ type: "dbStatus" }, services), DB_STATUS);
+        assert.deepEqual(rec.db, []);
+        assert.deepEqual(await route({ type: "refreshDb" }, services), { updated: true, status: DB_STATUS });
+        assert.deepEqual(rec.db, ["refresh"]);
+    });
+
     const simple: Array<{ req: Request; expected: unknown; check: (r: Recorder) => void }> = [
-        { req: { type: "clearCache" }, expected: { cleared: true }, check: (r) => assert.equal(r.cleared, 1) },
+        {
+            req: { type: "clearCache" },
+            expected: { cleared: true },
+            check: (r) => {
+                assert.equal(r.cleared, 1);
+                assert.deepEqual(r.db, ["reset", "refresh"], "先清除股票資料庫，再立即重新下載");
+            },
+        },
         { req: { type: "openOptions" }, expected: { opened: true }, check: (r) => assert.equal(r.opened, 1) },
+        { req: { type: "checkToken" }, expected: { valid: false }, check: () => undefined },
         { req: { type: "ping" }, expected: { version: "9.9.9" }, check: () => undefined },
     ];
     for (const c of simple) {

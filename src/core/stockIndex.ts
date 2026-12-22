@@ -7,7 +7,9 @@
  * - 依代碼查個股：O(1)
  * - 依個股查分類：O(1)
  * - 依分類查成員（已依股本排序）：O(1)
- * - 搜尋：線性掃描預先正規化的字串（約 3,000 筆，< 1ms）
+ * - 搜尋：線性掃描預先正規化的字串（約 3,500 筆，< 1ms）
+ *
+ * 📌 ETF / ETN / REITs（funds）只供搜尋與名稱查詢：沒有股本資料，也不屬於任何分類。
  */
 
 import type { CategoryType, RelatedCategory, RelatedGroups, RelatedStock, SearchResults, StockDatabase } from "../shared/types";
@@ -33,6 +35,9 @@ interface StockEntry extends RelatedStock {
     normalizedName: string;
 }
 
+/** 對外回傳的個股資料；isFund 只在為 true 時才帶出，與舊有的比對與訊息格式相容 */
+const toRelatedStock = (s: StockEntry): RelatedStock => ({ code: s.code, name: s.name, capital: s.capital, ...(s.isFund ? { isFund: true } : {}) });
+
 const categoryKey = (type: CategoryType, name: string): string => `${type}|${name}`;
 
 function isCategoryType(value: unknown): value is CategoryType {
@@ -44,6 +49,7 @@ export class StockIndex {
     private readonly categories = new Map<string, CategoryEntry>();
     private readonly stockCategories = new Map<string, Record<CategoryType, string[]>>();
     private readonly categoryList: CategoryEntry[];
+    private funds = 0;
 
     constructor(db: StockDatabase) {
         for (const info of db.basicInfo ?? []) {
@@ -52,6 +58,15 @@ export class StockIndex {
             if (!code || !name || this.stocks.has(code)) continue;
             const capital = typeof info.股本_億元 === "number" && Number.isFinite(info.股本_億元) ? info.股本_億元 : 0;
             this.stocks.set(code, { code, name, capital, normalizedName: normalizeSearchText(name) });
+        }
+
+        // 舊版檔案沒有 funds；放在個股之後，代碼重複時以個股為準
+        for (const fund of Array.isArray(db.funds) ? db.funds : []) {
+            const code = String(fund?.代碼 ?? "").trim();
+            const name = String(fund?.名稱 ?? "").trim();
+            if (!code || !name || this.stocks.has(code)) continue;
+            this.stocks.set(code, { code, name, capital: 0, isFund: true, normalizedName: normalizeSearchText(name) });
+            this.funds++;
         }
 
         const memberSets = new Map<string, Set<string>>();
@@ -83,8 +98,9 @@ export class StockIndex {
         this.categoryList = [...this.categories.values()].filter((c) => c.members.length > 0);
     }
 
+    /** 個股數（不含 ETF 等基金） */
     get stockCount(): number {
-        return this.stocks.size;
+        return this.stocks.size - this.funds;
     }
 
     get categoryCount(): number {
@@ -97,12 +113,17 @@ export class StockIndex {
 
     private toRelated(code: string): RelatedStock | null {
         const s = this.stocks.get(code);
-        return s ? { code: s.code, name: s.name, capital: s.capital } : null;
+        return s ? toRelatedStock(s) : null;
     }
 
-    /** 查詢個股名稱 */
+    /** 查詢個股或 ETF 的名稱 */
     getStock(code: string): RelatedStock | null {
         return this.toRelated(code);
+    }
+
+    /** 依輸入順序查詢多檔（含 ETF）；查無的代碼略過 */
+    lookup(codes: readonly string[]): RelatedStock[] {
+        return codes.map((code) => this.toRelated(code)).filter((s) => s !== null);
     }
 
     /** 個股所屬的分類名稱 */
@@ -146,7 +167,7 @@ export class StockIndex {
     }
 
     /**
-     * 搜尋個股與分類。
+     * 搜尋個股（含 ETF）與分類。
      * 排序：完全符合 > 開頭符合 > 包含；同分時個股依股本、分類依成員數由大到小。
      */
     search(query: string, stockLimit: number, categoryLimit: number): SearchResults {
@@ -178,7 +199,7 @@ export class StockIndex {
         scoredCats.sort((a, b) => b.score - a.score || b.c.members.length - a.c.members.length || a.c.name.localeCompare(b.c.name, "zh-Hant"));
 
         return {
-            stocks: scoredStocks.slice(0, stockLimit).map(({ s }) => ({ code: s.code, name: s.name, capital: s.capital })),
+            stocks: scoredStocks.slice(0, stockLimit).map(({ s }) => toRelatedStock(s)),
             categories: scoredCats.slice(0, categoryLimit).map(({ c }) => ({ type: c.type, name: c.name, count: c.members.length })),
         };
     }

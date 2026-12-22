@@ -1,0 +1,62 @@
+/* 🔍 搜尋視窗的自選 / 最近瀏覽、多檔比較 */
+
+.fi-tag--fund { background: var(--fi-surface-2); color: var(--fi-primary-text); }
+
+/* 訊息列平時是空的；仍須存在於頁面上，輔助技術才會播報之後的變更 */
+.fi-search__status { font-size: 12px; color: var(--fi-warn); }
+.fi-search__status:not(:empty) { margin-top: 6px; }
+.fi-search__results [role="group"] + [role="group"] { margin-top: 10px; }
+.fi-search__results section { margin-top: 10px; }
+.fi-search__group--action { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+
+/* 個股列是連結，.fi-root a.fi-search__item 的透明底色會蓋過基礎樣式的選取色，鍵盤選取因此看不出來 */
+.fi-root .fi-search__item[aria-selected="true"], .fi-root a.fi-search__item:hover { background: var(--fi-surface-2); }
+/* 滑鼠停留的列不一定是 Enter 會開啟的列，選取者另加左側標記 */
+.fi-root .fi-search__item[aria-selected="true"] { box-shadow: inset 3px 0 0 var(--fi-primary); }
+
+.fi-search__list { margin: 0; padding: 0; list-style: none; }
+.fi-search__row { display: flex; align-items: center; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.fi-search__row .fi-search__item { flex: 1; min-width: 0; width: auto; }
+.fi-search__star { flex: none; font-size: 16px; }
+.fi-search__star[aria-pressed="true"] { color: var(--fi-accent); }
+
+.fi-root .fi-search__input--filter { height: 34px; margin-bottom: 8px; padding-right: 12px; font-size: 13px; }
+.fi-root a.fi-chip[aria-selected="true"] { border-color: var(--fi-primary); background: var(--fi-surface-2); box-shadow: inset 0 0 0 1px var(--fi-primary); }
+
+.fi-modal--wide { width: min(920px, 100%); }
+
+.fi-compare__form { display: flex; align-items: center; gap: 8px; }
+.fi-compare__label { flex: none; margin: 0; font-size: 13px; font-weight: 600; color: var(--fi-text-2); }
+.fi-root .fi-compare__input { flex: 1; min-width: 0; height: 34px; padding-right: 12px; font-size: 13px; }
+.fi-compare__form .fi-btn { flex: none; height: 34px; }
+.fi-compare__input:disabled, .fi-compare__form .fi-btn:disabled { opacity: .6; cursor: not-allowed; }
+.fi-compare__status { min-height: 18px; margin: 4px 0; font-size: 12px; color: var(--fi-text-2); }
+.fi-compare__group { display: flex; align-items: flex-start; gap: 8px; margin-bottom: 6px; }
+.fi-compare__group-label { flex: none; width: 64px; font-size: 12px; line-height: 22px; color: var(--fi-text-3); }
+.fi-compare__chips { flex: 1; min-width: 0; max-height: 78px; padding: 2px; overflow-y: auto; }
+
+.fi-compare__scroll { margin-top: 8px; overflow-x: auto; border: 1px solid var(--fi-border); border-radius: 8px; }
+.fi-root .fi-compare__scroll:focus-visible { outline-offset: -2px; }
+/* 欄位固定在左側時，collapse 的框線不會跟著捲動，因此使用 separate */
+.fi-compare__table { width: 100%; margin: 0; border-collapse: separate; border-spacing: 0; font-size: 13px; color: var(--fi-text); }
+.fi-root .fi-compare__table th, .fi-root .fi-compare__table td {
+    min-width: 116px;
+    padding: 6px 10px;
+    border: 0;
+    border-bottom: 1px solid var(--fi-border);
+    background: var(--fi-bg);
+    font-size: 13px;
+    line-height: 1.5;
+    text-align: right;
+    vertical-align: top;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+}
+.fi-root .fi-compare__table tbody tr:last-child > * { border-bottom: 0; }
+.fi-root .fi-compare__table th { font-weight: 600; }
+.fi-root .fi-compare__table th:first-child { position: sticky; left: 0; z-index: 1; border-right: 1px solid var(--fi-border); text-align: left; color: var(--fi-text-2); }
+.fi-root .fi-compare__table thead th { background: var(--fi-surface); }
+.fi-compare__head { display: flex; align-items: center; justify-content: flex-end; gap: 2px; margin-right: -6px; }
+.fi-compare__head .fi-link { max-width: 160px; overflow: hidden; text-overflow: ellipsis; }
+.fi-compare__date { display: block; font-size: 11px; font-weight: 400; color: var(--fi-text-3); }
+.fi-compare__failed { color: var(--fi-warn); }

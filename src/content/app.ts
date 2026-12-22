@@ -9,15 +9,18 @@
  *    以實際顯示的代碼為準即可避免以上問題，也能涵蓋任何導覽方式。
  * 📌 富果重新渲染頁首而移除注入元素時，下一次輪詢會自動重新掛上（不重抓資料）。
  * 📌 離開個股頁超過 1.5 秒，會移除工具列與資訊卡。
+ * 📌 分頁在背景時停止輪詢；彈出視窗開著時例外（使用者正看著它），改由彈出視窗的計時器驅動。
  */
 
 import type { CardPosition, CategoryType, ResolvedTheme, UiSettings } from "../shared/types";
 import { FUGLE, UNMOUNT_GRACE_MS, WATCH_INTERVAL_MS } from "../shared/constants";
+import { addRecentStock, loadNote, loadWatchlist, onUserDataChanged, saveNote, setWatched } from "../shared/userdata";
 import { ensureStyles } from "../ui/styles";
 import { matchesShortcut } from "../utils/shortcut";
 import { log } from "../utils/log";
-import { ExtensionContextError, fetchDataset, isContextValid, query, send } from "./api";
+import { ExtensionContextError, TransientMessageError, fetchDataset, isContextValid, query, send } from "./api";
 import { InfoCard } from "./card";
+import { openCompare } from "./compare";
 import { cancelNavigationFallback, navigateToStock } from "./navigation";
 import { findSearchInput, hasDarkMarker, isDarkBackground, readPrice, readStockContext } from "./page";
 import type { StockContext } from "./page";
@@ -26,13 +29,19 @@ import { closeAllModals, hasOpenModal } from "./modal";
 import { openSearch } from "./search";
 import { SettingsStore } from "./settingsStore";
 import { Toolbar } from "./toolbar";
-import { Clock, EstimateBadge } from "./widgets";
+import { Clock, EstimateBadge, showNotice } from "./widgets";
 
 const THEME_CHECK_INTERVAL_MS = 1500;
 /** 沒有深色標記時，以背景亮度判斷主題（getComputedStyle 較昂貴）的間隔 */
 const BACKGROUND_CHECK_INTERVAL_MS = 15_000;
 /** 監看迴圈中重新計算浮動卡片位置的最短間隔（捲動 / 縮放事件另外即時處理） */
 const POSITION_CHECK_INTERVAL_MS = 2000;
+/** 分頁在背景、彈出視窗開著時的監看間隔 */
+const POPUP_WATCH_INTERVAL_MS = 1000;
+/** 畫面上的代碼維持不變多久後，才記入最近瀏覽（富果路由有時會先切換又改回） */
+export const RECENT_STABLE_MS = 2000;
+/** 開啟設定頁：等待回應的時間（逾時會重試一次） */
+const OPTIONS_TIMEOUT_MS = 2000;
 
 export class App {
     readonly settings = new SettingsStore();
@@ -52,13 +61,16 @@ export class App {
     private lastPositionCheck = 0;
     private stopped = false;
     private scrollFrame: number | null = null;
+    /** 目前個股開始顯示的時間；記入最近瀏覽後為 null */
+    private recentSince: number | null = null;
+    private unsubscribeUserData: (() => void) | null = null;
 
     constructor() {
         this.toolbar = new Toolbar(
             {
                 search: () => this.openSearch(),
                 setPosition: (position: CardPosition) => void this.settings.update({ position }),
-                popout: () => this.popout(),
+                popout: () => (this.popup.isOpen() ? this.closePopup() : this.popout()),
                 setVisible: (visible: boolean) => void this.settings.update({ visible }),
                 openOptions: () => this.openOptions(),
             },
@@ -71,9 +83,11 @@ export class App {
             setSection: (id, open) => void this.settings.setSection(id, open),
             fetchDataset,
             fetchRelated: (stockId, extra, limit) => query({ type: "related", stockId, extra, limit }),
+            user: { loadWatchlist, setWatched, loadNote, saveNote },
             readPrice: () => readPrice(),
             navigate: (code) => this.navigate(code),
             openCategory: (type, name, doc) => this.openSearch({ type, name }, doc),
+            openCompare: (stockId, doc) => void openCompare({ navigate: (code) => this.navigate(code) }, [stockId], doc),
             popout: () => this.popout(),
             changed: () => this.popup.sync(),
             contextLost: () => this.shutdown(),
@@ -85,6 +99,8 @@ export class App {
             getTitle: () => (this.current ? `${this.current.name || this.current.stockId}（${this.current.stockId}）· 富果整合器` : "富果整合器"),
             getTheme: () => this.theme,
             onAction: (target, event) => this.card.handleAction(target, event),
+            onEdit: (target, type) => this.card.handleEdit(target, type),
+            onUnload: () => this.tick(),
         });
     }
 
@@ -93,15 +109,15 @@ export class App {
         ensureStyles();
         this.applyTheme(true);
         this.settings.onChange((settings, changed) => this.onSettingsChanged(settings, changed));
+        this.unsubscribeUserData = onUserDataChanged((change) => this.card.onUserData(change));
 
         document.addEventListener("keydown", this.onKeydown, true);
         document.addEventListener("visibilitychange", this.onVisibility);
         window.addEventListener("popstate", this.onNavigationHint);
-        window.addEventListener("resize", this.onNavigationHint);
-        window.addEventListener("scroll", this.onScroll, { passive: true });
+        window.addEventListener("resize", this.onLayoutChange);
+        window.addEventListener("scroll", this.onLayoutChange, { passive: true });
         window.addEventListener("pagehide", this.onPageHide);
 
-        this.startLoop();
         this.tick();
     }
 
@@ -109,8 +125,13 @@ export class App {
     // 監看迴圈
     // ------------------------------------------------------------------------
 
-    private startLoop(): void {
-        if (this.loop === null && !this.stopped) this.loop = setInterval(this.tick, WATCH_INTERVAL_MS);
+    /** 依分頁是否可見、彈出視窗是否開啟，決定監看迴圈要不要執行 */
+    private updateLoop(): void {
+        const popupOpen = this.popup.isOpen();
+        if (this.stopped || (document.hidden && !popupOpen)) this.stopLoop();
+        else this.loop ??= setInterval(this.tick, WATCH_INTERVAL_MS);
+        if (!this.stopped && document.hidden && popupOpen) this.popup.startTicker(this.tick, POPUP_WATCH_INTERVAL_MS);
+        else this.popup.stopTicker();
     }
 
     private stopLoop(): void {
@@ -120,16 +141,17 @@ export class App {
 
     private readonly onVisibility = (): void => {
         if (document.hidden) {
-            this.stopLoop();
             this.clock.pause();
-        } else {
-            this.startLoop();
-            this.tick();
+            this.updateLoop();
+            return;
         }
+        this.tick();
+        this.card.refreshIfStale();
+        this.card.recheckFeatures();
     };
 
     private readonly onNavigationHint = (): void => {
-        // popstate / resize 後提早檢查一次（富果渲染需要一點時間，交由輪詢接手）
+        // popstate 後提早檢查一次（富果渲染需要一點時間，交由輪詢接手）
         setTimeout(this.tick, 50);
     };
 
@@ -140,6 +162,7 @@ export class App {
             return;
         }
         try {
+            this.updateLoop();
             this.applyTheme();
             this.clock.ensure();
 
@@ -154,6 +177,7 @@ export class App {
 
             if (!this.current || this.current.stockId !== ctx.stockId) {
                 this.current = ctx;
+                this.recentSince = Date.now();
                 this.card.load(ctx);
                 this.lastPositionCheck = 0;
             } else if (ctx.name !== this.current.name || ctx.market !== this.current.market) {
@@ -164,8 +188,11 @@ export class App {
             this.toolbar.ensure(ctx);
             this.estimate.update();
             this.card.ensureMounted();
-            this.card.setSuppressed(this.popup.isOpen());
+            this.syncPopupState();
+            this.popup.ensureContent();
             this.card.syncPrice(readPrice());
+            this.card.refreshIfStale(true);
+            this.recordRecent(ctx);
             // 位置只在必要時重算（getBoundingClientRect 會強制排版）
             if (Date.now() - this.lastPositionCheck >= POSITION_CHECK_INTERVAL_MS) this.positionCard();
         } catch (error) {
@@ -173,7 +200,21 @@ export class App {
         }
     };
 
-    private readonly onScroll = (): void => {
+    /** 彈出視窗開啟時，頁面上的卡片隱藏、工具列的位置與顯示開關停用 */
+    private syncPopupState(): void {
+        const open = this.popup.isOpen();
+        this.card.setSuppressed(open);
+        this.toolbar.setPoppedOut(open);
+    }
+
+    private recordRecent(ctx: StockContext): void {
+        if (this.recentSince === null || Date.now() - this.recentSince < RECENT_STABLE_MS) return;
+        this.recentSince = null;
+        addRecentStock({ code: ctx.stockId, name: ctx.name || ctx.stockId }).catch((error: unknown) => log.warn("記錄最近瀏覽失敗：", error));
+    }
+
+    /** 捲動或調整視窗大小：合併到下一個動畫影格，重新計算浮動卡片的位置 */
+    private readonly onLayoutChange = (): void => {
         if (this.scrollFrame !== null) return;
         this.scrollFrame = requestAnimationFrame(() => {
             this.scrollFrame = null;
@@ -203,38 +244,57 @@ export class App {
     private unmount(): void {
         if (!this.current && !this.card.element && !this.toolbar.element) return;
         this.current = null;
+        this.recentSince = null;
         this.toolbar.remove();
         this.estimate.remove();
         this.card.remove();
         this.popup.sync();
     }
 
-    /** 擴充功能被更新或停用：停止所有計時器並提示重新整理 */
+    /**
+     * 擴充功能被更新或停用：停止所有計時器並移除注入的元素，
+     * 避免舊股票的資料與停住的時鐘留在畫面上；改以獨立的提示條說明（資訊卡可能是關閉的）。
+     */
     private shutdown(): void {
-        if (!this.stopped) this.stop();
-        // 每次都停止卡片的載入流程，避免稍後完成的請求覆寫這則提示
-        this.card.halt("⚠ 擴充功能已更新，請重新整理頁面以載入新版本");
+        if (this.stopped) return;
+        const unsaved = this.card.unsavedNote ?? undefined;
+        this.stop();
+        closeAllModals();
+        this.popup.detach("擴充功能已更新");
+        this.toolbar.remove();
+        this.estimate.remove();
+        this.clock.remove();
+        this.card.remove();
+        this.current = null;
+        showNotice("富果整合器已更新，請重新整理頁面以繼續使用", { action: { label: "重新整理", run: () => location.reload() }, unsaved });
     }
 
     /** 停止監看與所有計時器、移除事件監聽（保留畫面上的元素） */
     stop(): void {
         this.stopped = true;
-        this.stopLoop();
+        this.updateLoop();
         cancelNavigationFallback();
         this.clock.pause();
         if (this.scrollFrame !== null) cancelAnimationFrame(this.scrollFrame);
         this.scrollFrame = null;
+        try {
+            this.unsubscribeUserData?.();
+        } catch {
+            // 擴充功能 context 已失效，監聽器也已不存在
+        }
+        this.unsubscribeUserData = null;
         document.removeEventListener("keydown", this.onKeydown, true);
         document.removeEventListener("visibilitychange", this.onVisibility);
         window.removeEventListener("popstate", this.onNavigationHint);
-        window.removeEventListener("resize", this.onNavigationHint);
-        window.removeEventListener("scroll", this.onScroll);
+        window.removeEventListener("resize", this.onLayoutChange);
+        window.removeEventListener("scroll", this.onLayoutChange);
         window.removeEventListener("pagehide", this.onPageHide);
         this.popup.sync.cancel();
     }
 
     /** 頁面即將卸載（重新整理、離開）：讓彈出視窗顯示「已停止同步」 */
     private readonly onPageHide = (): void => {
+        void this.card.flushNote();
         this.popup.detach();
     };
 
@@ -250,6 +310,7 @@ export class App {
             this.positionCard();
         }
         if (changed.has("hiddenLinks") && this.current) this.toolbar.ensure(this.current);
+        if (changed.has("sectionOrder") || changed.has("hiddenSections")) this.card.applyLayout();
         if (changed.has("sections")) this.card.applySectionStates(settings.sections);
         this.popup.sync();
     }
@@ -298,15 +359,35 @@ export class App {
 
     private popout(): void {
         if (!this.popup.open()) {
-            this.card.setStatus("⚠ 瀏覽器阻擋了彈出視窗，請允許 www.fugle.tw 開啟彈出視窗", true);
+            this.notify("⚠ 瀏覽器阻擋了彈出視窗，請允許 www.fugle.tw 開啟彈出視窗");
             return;
         }
-        this.card.setSuppressed(true);
+        this.syncPopupState();
+        this.updateLoop();
     }
 
-    private openOptions(): void {
-        send({ type: "openOptions" }).catch((error: unknown) => {
+    /** 收回：關閉彈出視窗，資訊卡回到頁面 */
+    private closePopup(): void {
+        this.popup.close();
+        this.syncPopupState();
+        this.updateLoop();
+    }
+
+    /** 顯示警告：資訊卡看得到時用狀態列，否則用頁面提示條 */
+    private notify(text: string): void {
+        if (this.card.visible) this.card.flash(text, true);
+        else showNotice(text);
+    }
+
+    private openOptions(retry = true): void {
+        // 剛安裝或更新後，背景服務啟動期間訊息偶爾會遺失：重試一次。重複開啟只會切換到同一個設定頁
+        send({ type: "openOptions" }, OPTIONS_TIMEOUT_MS).catch((error: unknown) => {
             if (error instanceof ExtensionContextError) this.shutdown();
+            else if (retry && error instanceof TransientMessageError) this.openOptions(false);
+            else {
+                log.warn("無法開啟設定頁：", error);
+                this.notify("⚠ 無法開啟設定頁，請再試一次，或在瀏覽器的擴充功能管理頁開啟「擴充功能選項」");
+            }
         });
     }
 

@@ -430,7 +430,7 @@ describe("SettingsStore.load：舊版 localStorage 一次性搬移", () => {
         await withStore({}, async ({ fake }) => {
             const settings = await new SettingsStore().load();
             assert.deepEqual([...fake.local.keys()], ["fi.migratedFromLocalStorage"]);
-            assert.deepEqual(settings, { position: "right", visible: true, collapsed: false, sections: {}, theme: "auto", shortcut: "Alt+Q", hiddenLinks: [] });
+            assert.deepEqual(settings, { position: "right", visible: true, collapsed: false, sections: {}, theme: "auto", shortcut: "Alt+Q", hiddenLinks: [], sectionOrder: [], hiddenSections: [], autoRefresh: true });
         });
     });
 
@@ -495,6 +495,38 @@ describe("SettingsStore.update / onChange / 外部變更", () => {
             assert.deepEqual(fake.local.get("fi.hiddenLinks"), ["cmoney", "gemini"]);
             assert.equal(fake.local.get("fi.visible"), false);
             assert.equal(fake.local.get("fi.collapsed"), true);
+        });
+    });
+
+    test("區塊排序、隱藏與自動更新：載入、寫入並接收其他分頁的變更；格式不符時用預設值", async () => {
+        await withStore({ local: { "fi.sectionOrder": ["rating", "<x>", "basic"], "fi.hiddenSections": "bad", "fi.autoRefresh": false } }, async ({ fake }) => {
+            const store = new SettingsStore();
+            await store.load(null);
+            assert.deepEqual(store.get().sectionOrder, ["rating", "basic"]);
+            assert.deepEqual(store.get().hiddenSections, []);
+            assert.equal(store.get().autoRefresh, false);
+            const emits = record(store);
+            await store.update({ hiddenSections: ["etf"], autoRefresh: true });
+            assert.deepEqual(fake.local.get("fi.hiddenSections"), ["etf"]);
+            assert.equal(fake.local.get("fi.autoRefresh"), true);
+            await fake.chrome.storage.local.set({ "fi.sectionOrder": ["major"] });
+            await waitFor(() => emits.length > 1, 500);
+            assert.deepEqual(emits[1]?.changed, ["sectionOrder"]);
+        });
+    });
+
+    test("不會讀取 FinMind Token", async () => {
+        await withStore({ local: { "fi.finmindToken": "secret" } }, async ({ fake }) => {
+            const requested: unknown[] = [];
+            const get = fake.chrome.storage.local.get;
+            fake.chrome.storage.local.get = (keys: unknown) => {
+                requested.push(keys);
+                return get(keys);
+            };
+            const store = new SettingsStore();
+            await store.load(null);
+            assert.doesNotMatch(JSON.stringify(requested), /finmindToken|null/);
+            assert.doesNotMatch(JSON.stringify(store.get()), /secret/);
         });
     });
 

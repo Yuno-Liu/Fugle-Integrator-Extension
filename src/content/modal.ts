@@ -23,6 +23,8 @@ export interface ModalOptions {
     onClose?: () => void;
     /** 顯示在哪份文件（頁面或彈出視窗） */
     doc?: Document;
+    /** 較寬的版面（多檔比較） */
+    wide?: boolean;
 }
 
 const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
@@ -45,7 +47,7 @@ export function closeAllModals(doc: Document = document): void {
     for (const handle of [...(openModals.get(doc)?.values() ?? [])]) handle.close();
 }
 
-export function openModal({ id, title, onClose, doc = document }: ModalOptions): ModalHandle {
+export function openModal({ id, title, onClose, doc = document, wide = false }: ModalOptions): ModalHandle {
     let registry = openModals.get(doc);
     if (!registry) {
         registry = new Map();
@@ -62,7 +64,7 @@ export function openModal({ id, title, onClose, doc = document }: ModalOptions):
     root.id = id;
     root.className = "fi-root fi-modal-backdrop";
     const titleId = `${id}-title`;
-    root.innerHTML = html`<div class="fi-modal" role="dialog" aria-modal="true" aria-labelledby="${titleId}"><div class="fi-modal__header"><h2 class="fi-modal__title" id="${titleId}">${title}</h2><button type="button" class="fi-icon-btn" data-modal-close aria-label="關閉" title="關閉（Esc）">✕</button></div><div class="fi-modal__body"></div></div>`.value;
+    root.innerHTML = html`<div class="fi-modal${wide ? " fi-modal--wide" : ""}" role="dialog" aria-modal="true" aria-labelledby="${titleId}"><div class="fi-modal__header"><h2 class="fi-modal__title" id="${titleId}">${title}</h2><button type="button" class="fi-icon-btn" data-modal-close aria-label="關閉" title="關閉（Esc）">✕</button></div><div class="fi-modal__body"></div></div>`.value;
     doc.body.appendChild(root);
 
     const body = root.querySelector<HTMLElement>(".fi-modal__body") as HTMLElement;
@@ -84,6 +86,8 @@ export function openModal({ id, title, onClose, doc = document }: ModalOptions):
 
     const onKeydown = (event: KeyboardEvent): void => {
         if (!root.isConnected || isImeComposing(event)) return;
+        // 同一份文件有多個對話框時，只由最上層（最後開啟）的處理
+        if ([...(registry?.values() ?? [])].at(-1) !== handle) return;
         if (event.key === "Escape") {
             event.preventDefault();
             event.stopPropagation();

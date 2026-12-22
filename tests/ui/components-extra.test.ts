@@ -1,6 +1,6 @@
 /**
  * UI 元件補充（src/ui/components.ts）：
- * - financeContent：本益比為 0（玉山表示近四季虧損、不適用）時顯示「—」並在 title 說明
+ * - financeContent：本益比為 0（玉山表示不適用）時顯示「—」並在 title 說明，但不斷言為虧損（TDR 獲利時也是 0）
  * - majorContent：淨額欄以「遠離 0」捨入（正負對稱），占比取自 core/major.ts toMajorPeriod 的對稱捨入
  */
 import { describe, test } from "node:test";
@@ -41,6 +41,8 @@ function snapshot(over: Partial<MarketSnapshot> = {}): MarketSnapshot {
         foreign: null,
         trustHoldPct: null,
         foreignHoldPct: null,
+        holdDate: null,
+        isFund: false,
         failed: 0,
         unavailable: [],
         ...over,
@@ -54,12 +56,12 @@ function peTile(f: DocumentFragment): { value: string; title: string; tile: Elem
 }
 
 describe("financeContent()：本益比", () => {
-    test("本益比為 0（近四季虧損）→ 顯示「—」，title 說明近四季虧損、本益比不適用並附資料日", () => {
+    test("本益比為 0 → 顯示「—」，title 說明來源標示不適用（不斷言為虧損）並附資料日", () => {
         const f = parse(financeContent(snapshot({ pe: mv(0, DAY), eps: mv(-1.23, QUARTER) }), null, null));
         const pe = peTile(f);
         assert.equal(pe.value, "—");
         assert.notEqual(pe.value, "0.00");
-        assert.equal(pe.title, `近四季虧損，本益比不適用。資料日 ${DAY}`);
+        assert.equal(pe.title, `來源標示不適用（通常為近四季虧損）。資料日 ${DAY}`);
         assert.doesNotMatch(pe.title, /股價 ÷ 近四季 EPS/);
         assert.ok(!pe.tile.querySelector(".fi-kpi__value")?.classList.contains("fi-down"), "「—」不套用負值顏色");
         // 其他指標不受影響
@@ -69,11 +71,11 @@ describe("financeContent()：本益比", () => {
         assert.match(text(f.querySelector(".fi-note")), new RegExp(`本益比、股價淨值比、殖利率資料日 ${DAY}`));
     });
 
-    test("本益比為 0 且沒有資料日 → title 只有虧損說明", () => {
+    test("本益比為 0 且沒有資料日 → title 只有不適用的說明", () => {
         const f = parse(financeContent(snapshot({ pe: mv(0, null) }), null, null));
         const pe = peTile(f);
         assert.equal(pe.value, "—");
-        assert.equal(pe.title, "近四季虧損，本益比不適用。");
+        assert.equal(pe.title, "來源標示不適用（通常為近四季虧損）。");
     });
 
     const positives: Array<[number, string]> = [
@@ -89,10 +91,10 @@ describe("financeContent()：本益比", () => {
         });
     }
 
-    test("負本益比（近四季 EPS 合計為負）→「—」，title 同樣說明近四季虧損", () => {
+    test("負本益比（近四季 EPS 合計為負）→「—」，title 同樣說明不適用", () => {
         const pe = peTile(parse(financeContent(snapshot({ pe: mv(-15.3, DAY) }), null, null)));
         assert.equal(pe.value, "—");
-        assert.equal(pe.title, `近四季虧損，本益比不適用。資料日 ${DAY}`);
+        assert.equal(pe.title, `來源標示不適用（通常為近四季虧損）。資料日 ${DAY}`);
     });
 
     test("本益比缺值（null）→「—」，title 不是虧損說明", () => {
@@ -119,7 +121,7 @@ function period(netBuy: number, netSell: number, volume = 100_000_000): MajorPer
     return p;
 }
 
-const firstRow = (p: MajorPeriod): Element => all(parse(majorContent({ periods: [p, null, null, null, null] })), "tbody tr")[0]!;
+const firstRow = (p: MajorPeriod): Element => all(parse(majorContent({ periods: [p, null, null, null, null], failedDays: [] })), "tbody tr")[0]!;
 
 describe("majorContent()：淨額欄（張）遠離 0 捨入", () => {
     // [買超股數, 賣超股數, 預期淨額欄]
@@ -179,7 +181,7 @@ describe("majorContent()：占比由 toMajorPeriod 對稱捨入至小數 2 位",
             assert.equal(p.ratio, ratio);
             const tr = firstRow(p);
             assert.equal(cells(tr)[4], shown);
-            assert.equal(majorMeta({ periods: [p, null, null, null, null] }), `主1 ${shown}`);
+            assert.equal(majorMeta({ periods: [p, null, null, null, null], failedDays: [] }), `主1 ${shown}`);
         });
     }
 

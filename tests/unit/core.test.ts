@@ -702,7 +702,7 @@ describe("market: indexMarketList", () => {
             const rows = esunRows(json);
             const idx = indexMarketList(json, MARKET_LISTS[id].keyField as "V1" | "V2");
             assert.equal(idx.size, new Set(rows.map((r) => r[MARKET_LISTS[id].keyField as "V1" | "V2"])).size, id);
-            for (const key of idx.keys()) assert.match(key, /^AS\d{4,6}$/, `${id} 的索引鍵應為 AS 代號`);
+            for (const key of idx.keys()) assert.match(key, /^(AS\d{4,6}|AP\d{4,5}[A-Z]?)$/, `${id} 的索引鍵應為 AS（個股）或 AP（ETF）代號`);
         }
     });
 
@@ -803,6 +803,8 @@ describe("market: buildMarketSnapshot", () => {
             foreign: { date: "2026/11/04", direction: "sell", days: 19, turned: false, previousDays: 0, lots: -21_604, amountThousand: -49_035_410 },
             trustHoldPct: 3.92,
             foreignHoldPct: 68.31,
+            holdDate: "2026/11/04",
+            isFund: false,
             failed: 0,
             unavailable: [],
         });
@@ -829,6 +831,26 @@ describe("market: buildMarketSnapshot", () => {
         assert.equal(s.trust?.previousDays, 3);
         assert.equal(s.foreign, null);
         assert.equal(s.trustHoldPct, null);
+    });
+
+    test("ETF（0050、00981A）：以 AP 代號取得持股比與資料日期，沒有連續買賣超", () => {
+        const s = buildMarketSnapshot("0050", allIndexes());
+        assert.equal(s.isFund, true);
+        assert.equal(s.trustHoldPct, 2.61);
+        assert.equal(s.foreignHoldPct, 2.75);
+        assert.equal(s.holdDate, "2026/12/22");
+        assert.equal(s.trust, null);
+        assert.equal(s.foreign, null);
+        assert.equal(buildMarketSnapshot("00981A", allIndexes()).foreignHoldPct, 2.43);
+    });
+
+    test("holdDate：兩份持股比日期不同時取較舊者；不在清單中為 null", () => {
+        const idx = allIndexes();
+        idx.trustHold = indexMarketList(resultSet([{ V1: "2026/11/03", V2: "AS2330", V8: "1" }]), "V2");
+        assert.equal(buildMarketSnapshot("2330", idx).holdDate, "2026/11/03");
+        const none = buildMarketSnapshot("9999", allIndexes());
+        assert.equal(none.holdDate, null);
+        assert.equal(none.isFund, false);
     });
 
     test("每股淨值 V2 為空（AS1215）→ value null", () => {

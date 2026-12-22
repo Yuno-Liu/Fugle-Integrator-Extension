@@ -16,7 +16,10 @@
                 --ok: #12813f;
                 --err: #c62828;
                 --input: #ffffff;
-                --focus: 0 0 0 3px rgba(79, 70, 229, 0.35);
+                /* 控制項邊線：對白底 3.87:1、對頁面底色 3.58:1（非文字元素至少需 3:1） */
+                --control: #7b828d;
+                --warn: #8a5a00;
+                --warn-bg: #fff7e0;
                 color-scheme: light dark;
             }
             @media (prefers-color-scheme: dark) {
@@ -31,7 +34,9 @@
                     --ok: #4ade80;
                     --err: #ff8a80;
                     --input: #17181b;
-                    --focus: 0 0 0 3px rgba(129, 140, 248, 0.45);
+                    --control: #7d8590;
+                    --warn: #fbbf24;
+                    --warn-bg: #2e2816;
                 }
             }
             * { box-sizing: border-box; }
@@ -53,10 +58,10 @@
             .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
             .input {
                 flex: 1;
-                min-width: 200px;
+                min-width: min(200px, 100%);
                 height: 38px;
                 padding: 0 12px;
-                border: 1px solid var(--border);
+                border: 1px solid var(--control);
                 border-radius: 8px;
                 background: var(--input);
                 color: var(--text);
@@ -64,11 +69,12 @@
             }
             .key-input { font-weight: 700; letter-spacing: 0.5px; cursor: pointer; }
             .key-input.recording { border-color: var(--primary); }
-            .input:focus, .btn:focus-visible, input[type="radio"]:focus-visible, input[type="checkbox"]:focus-visible { outline: none; box-shadow: var(--focus); }
+            /* 焦點框使用不透明主色：淺色 6.29:1、深色 5.28:1 */
+            .input:focus, .btn:focus-visible, a:focus-visible, input[type="radio"]:focus-visible, input[type="checkbox"]:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
             .btn {
-                height: 38px;
-                padding: 0 14px;
-                border: 1px solid var(--border);
+                min-height: 38px;
+                padding: 4px 14px;
+                border: 1px solid var(--control);
                 border-radius: 8px;
                 background: var(--card);
                 color: var(--text);
@@ -76,16 +82,43 @@
                 font-weight: 600;
                 cursor: pointer;
             }
-            .btn:hover { border-color: var(--muted); }
+            .btn:hover { border-color: var(--text); }
+            .btn:disabled { opacity: 0.4; cursor: default; }
+            .btn[aria-disabled="true"] { opacity: 0.6; cursor: progress; }
+            .btn--icon { min-width: 38px; padding: 4px; }
             .btn.primary { background: var(--primary); border-color: var(--primary); color: var(--primary-text); }
             .radio, .check { display: flex; align-items: center; gap: 8px; margin: 4px 0; }
-            .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 4px 12px; }
+            .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(170px, 100%), 1fr)); gap: 4px 12px; }
             .hint { margin: 6px 0 0; color: var(--muted); font-size: 13px; }
             .hint a { color: var(--primary); }
-            .status { margin: 6px 0 0; min-height: 20px; font-size: 13px; font-weight: 600; }
+            .list { list-style: none; margin: 12px 0 0; padding: 0; }
+            .item { padding: 10px 0; border-top: 1px solid var(--border); }
+            .item:first-child { border-top: 0; }
+            .item--row, .item__head { display: flex; align-items: center; gap: 8px; }
+            .item--row { padding: 4px 0; }
+            .item--row .check { flex: 1; min-width: 0; }
+            .item__title { font-weight: 600; }
+            .item__head .btn { margin-left: auto; flex: none; }
+            .moves { display: flex; gap: 6px; flex: none; }
+            .badge { display: inline-block; padding: 0 8px; border: 1px solid var(--border); border-radius: 999px; color: var(--muted); font-size: 12px; font-weight: 400; white-space: nowrap; }
+            .badge--on { border-color: currentColor; color: var(--ok); font-weight: 600; }
+            .details { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 14px; margin: 0 0 10px; }
+            .details dt { color: var(--muted); }
+            .details dd { margin: 0; }
+            .warning { margin: 0 0 10px; padding: 8px 12px; border: 1px solid var(--warn); border-radius: 8px; background: var(--warn-bg); color: var(--warn); font-size: 13px; }
+            .panel { margin-top: 14px; padding: 14px; border: 1px solid var(--control); border-radius: 8px; }
+            .panel h3 { margin: 0 0 8px; font-size: 15px; }
+            .panel h3:focus { outline: none; }
+            .panel ul { margin: 0; padding-left: 20px; }
+            [hidden] { display: none !important; }
+            .status { overflow-wrap: anywhere; margin: 6px 0 0; min-height: 20px; font-size: 13px; font-weight: 600; }
             .status.ok { color: var(--ok); }
             .status.err { color: var(--err); }
             .foot { color: var(--muted); font-size: 12px; text-align: center; }
+            @media (max-width: 420px) {
+                .wrap { padding: 20px 10px 32px; }
+                .card { padding: 14px 12px; }
+            }
             kbd { font: inherit; font-weight: 700; padding: 0 4px; border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 4px; }
         </style>
     </head>
@@ -96,7 +129,7 @@
 
             <section class="card" aria-labelledby="sec-shortcut">
                 <h2 id="sec-shortcut">⌨️ 快速定位快捷鍵</h2>
-                <p class="hint">在富果任一頁面按下快捷鍵，游標會跳到頁首的股票搜尋框（找不到時改開啟整合器搜尋）。</p>
+                <p class="hint">在富果任一頁面按下快捷鍵（預設 <kbd>Alt</kbd>+<kbd>Q</kbd>），游標會跳到頁首的股票搜尋框；找不到搜尋框時改開啟整合器搜尋，可搜尋個股與產業、概念分類。</p>
                 <div class="field">
                     <label class="label" for="shortcut-input">快捷鍵</label>
                     <div class="row">
@@ -126,11 +159,30 @@
                     <span class="label">顯示</span>
                     <label class="check"><input type="checkbox" id="visible" /> 顯示資訊卡</label>
                     <label class="check"><input type="checkbox" id="collapsed" /> 收合資訊卡（只顯示標題與重點摘要）</label>
+                    <label class="check"><input type="checkbox" id="auto-refresh" aria-describedby="auto-refresh-hint" /> 自動更新過期的資料</label>
+                    <p id="auto-refresh-hint" class="hint">回到富果分頁或跨日時，自動重新載入已過期的資料。關閉後需自行按「重新整理」。</p>
                 </div>
                 <div class="field">
                     <button id="reset-sections" class="btn" type="button">重設各區塊的展開 / 收合狀態</button>
                 </div>
                 <p id="card-status" class="status" role="status" aria-live="polite"></p>
+            </section>
+
+            <section class="card" aria-labelledby="sec-sections">
+                <h2 id="sec-sections">🗂️ 區塊顯示與順序</h2>
+                <p class="hint">取消勾選的區塊不會顯示，也不會載入資料。用 ↑ ↓ 調整在資訊卡中的順序。</p>
+                <ol id="sections" class="list"></ol>
+                <div class="field">
+                    <button id="reset-layout" class="btn" type="button">恢復預設順序並顯示全部</button>
+                </div>
+                <p id="sections-status" class="status" role="status" aria-live="polite"></p>
+            </section>
+
+            <section class="card" aria-labelledby="sec-features">
+                <h2 id="sec-features">🧩 選用功能</h2>
+                <p class="hint">以下功能需要連線到其他網站，預設關閉。按「啟用」後，瀏覽器會詢問是否允許存取。下載的都是全市場公開資料，請求中不包含你正在看的股票。停用時會一併移除不再需要的網站權限。</p>
+                <ul id="features" class="list"></ul>
+                <p id="features-status" class="status" role="status" aria-live="polite"></p>
             </section>
 
             <section class="card" aria-labelledby="sec-links">
@@ -151,15 +203,65 @@
                         <button id="clear-token" class="btn" type="button">清除</button>
                     </div>
                     <p class="hint">
-                        主力買賣占比預設使用玉山證券資料中的區間成交量，<strong>不需要 Token</strong>。只有在該欄位缺漏時，才會以
-                        <a href="https://finmindtrade.com/" target="_blank" rel="noopener noreferrer">FinMind</a> 每日成交量作為備援；設定 Token 可提高備援請求額度。Token 只儲存在本機擴充功能中，不會提供給富果網站。
+                        <a href="https://finmindtrade.com/" target="_blank" rel="noopener noreferrer">FinMind</a> 提供月營收、股利、融資融券、估值區間與季度趨勢的資料，並在玉山證券的資料缺少區間成交量時作為備援。
                     </p>
+                    <p class="hint">
+                        <strong>不填 Token 也能使用</strong>，額度為每小時 300 次請求；註冊 FinMind 免費帳號並填入 Token 後，提高為每小時 600 次。若資訊卡顯示「請求次數已達上限」，可稍後再試或填入 Token。
+                    </p>
+                    <p class="hint">Token 只儲存在這台電腦的擴充功能中，只會傳送給 FinMind，不會提供給富果網站，也不會寫入備份檔。</p>
                     <p id="token-status" class="status" role="status" aria-live="polite"></p>
                 </div>
                 <div class="field">
                     <button id="clear-cache" class="btn" type="button">清除資料快取</button>
-                    <p class="hint">為了加快載入，資料會快取一段時間（籌碼資料 20 分鐘、財務指標 6 小時、公司資料 12 小時）。若資料看起來過舊，可清除快取，或在資訊卡按「⟳ 重新整理」。</p>
+                    <p class="hint">為了加快載入，資料會快取一段時間（籌碼資料 20 分鐘、財務指標 6 小時、公司資料 12 小時）。若資料看起來過舊，可清除快取，或在資訊卡按「⟳ 重新整理」。自選、筆記與已累積的大戶持股歷史不會被清除。</p>
                     <p id="cache-status" class="status" role="status" aria-live="polite"></p>
+                </div>
+            </section>
+
+            <section class="card" aria-labelledby="sec-db">
+                <h2 id="sec-db">📚 股票與分類資料庫</h2>
+                <p class="hint">用於搜尋、相關個股與分類清單，從本專案的 GitHub 下載，每天最多自動檢查一次。</p>
+                <div class="field">
+                    <p id="db-warning" class="warning" role="status" hidden></p>
+                    <dl id="db-details" class="details"><dt>狀態</dt><dd>讀取中…</dd></dl>
+                    <button id="refresh-db" class="btn" type="button">立即更新</button>
+                    <p id="db-status" class="status" role="status" aria-live="polite"></p>
+                </div>
+            </section>
+
+            <section class="card" aria-labelledby="sec-userdata">
+                <h2 id="sec-userdata">💾 個人資料與備份</h2>
+                <p class="hint">自選清單、筆記與最近瀏覽的個股只儲存在這台電腦。移除擴充功能會一併刪除，建議先匯出備份。</p>
+                <div class="field">
+                    <span class="label">最近瀏覽的個股</span>
+                    <div class="row">
+                        <button id="clear-recent" class="btn" type="button">清除最近瀏覽</button>
+                        <span id="recent-count" class="hint"></span>
+                    </div>
+                    <p id="recent-status" class="status" role="status" aria-live="polite"></p>
+                </div>
+                <div class="field">
+                    <span class="label">備份</span>
+                    <div class="row">
+                        <button id="export-backup" class="btn" type="button">匯出備份檔</button>
+                        <button id="import-backup" class="btn" type="button">從備份檔匯入…</button>
+                        <input id="import-file" type="file" accept=".json,application/json" hidden />
+                    </div>
+                    <p class="hint">備份包含介面設定、快捷鍵、自選清單、筆記與最近瀏覽，不包含 FinMind Token。檔案未加密，若筆記內容不便公開請妥善保管。</p>
+                    <div id="import-panel" class="panel" role="group" aria-labelledby="import-heading" hidden>
+                        <h3 id="import-heading" tabindex="-1">確認匯入內容</h3>
+                        <ul id="import-summary"></ul>
+                        <fieldset id="import-notes" class="field">
+                            <legend>筆記的處理方式</legend>
+                            <label class="radio"><input type="radio" name="notes-mode" value="merge" /> 合併：保留目前的筆記，只加入還沒有筆記的個股</label>
+                            <label class="radio"><input type="radio" name="notes-mode" value="replace" /> 取代：刪除目前所有筆記，改用檔案中的內容</label>
+                        </fieldset>
+                        <div class="row field">
+                            <button id="confirm-import" class="btn primary" type="button">確認匯入</button>
+                            <button id="cancel-import" class="btn" type="button">取消</button>
+                        </div>
+                    </div>
+                    <p id="backup-status" class="status" role="status" aria-live="polite"></p>
                 </div>
             </section>
 

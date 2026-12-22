@@ -9,7 +9,7 @@
  * dist/manifest.json 的 version 一律取自 package.json，確保兩者一致。
  */
 import * as esbuild from "esbuild";
-import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -27,6 +27,8 @@ function copyAssets() {
     manifest.version = pkg.version;
     writeFileSync(join(dist, "manifest.json"), JSON.stringify(manifest, null, 4) + "\n");
     for (const file of ["options.html", "stock-data.json"]) copyFileSync(join(root, file), join(dist, file));
+    // 圖示由 scripts/make-icons.mjs 產生
+    cpSync(join(root, "icons"), join(dist, "icons"), { recursive: true });
 }
 
 /** 將 .css 匯入轉為字串模組；正式版先壓縮 */

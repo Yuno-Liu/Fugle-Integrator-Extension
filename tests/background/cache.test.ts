@@ -3,7 +3,7 @@
  */
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { HttpError, JsonCache, TimeoutError, describeError, errorCode } from "../../src/background/cache";
+import { HttpError, JsonCache, PermissionError, TimeoutError, describeError, errorCode } from "../../src/background/cache";
 import type { CacheOptions, FetchPolicy } from "../../src/background/cache";
 import { PayloadError, parseBasic, parseEtfHoldings, parseNames } from "../../src/core/esun";
 import { ALLOWED_HOSTS, API } from "../../src/shared/constants";
@@ -424,6 +424,8 @@ describe("errorCode / describeError", () => {
     const cases: Array<{ name: string; error: unknown; code: string; message: string }> = [
         { name: "HttpError 403", error: new HttpError(403), code: "http-403", message: "來源拒絕存取（HTTP 403）" },
         { name: "HttpError 429", error: new HttpError(429), code: "http-429", message: "來源錯誤（HTTP 429）" },
+        { name: "HttpError 402（FinMind 額度）", error: new HttpError(402, "api.finmindtrade.com"), code: "http-402", message: "FinMind 請求次數已達上限，稍後再試，或在設定頁填入免費 Token" },
+        { name: "PermissionError", error: new PermissionError(), code: "permission", message: "此功能尚未啟用，請到設定頁授權" },
         { name: "TimeoutError", error: new TimeoutError(), code: "timeout", message: "連線逾時" },
         { name: "PayloadError", error: new PayloadError("缺少 ResultSet"), code: "payload", message: "資料格式錯誤" },
         { name: "TypeError（fetch 網路失敗）", error: new TypeError("Failed to fetch"), code: "network", message: "網路連線失敗" },

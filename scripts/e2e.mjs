@@ -93,6 +93,28 @@ const settled = () =>
         { timeout: 40_000 }
     );
 const stockOnPage = (id) => page.waitForFunction((t) => document.querySelector(".card-group-header__info__symbol")?.textContent.trim() === t, id, { timeout: 30_000 });
+/** 按鈕實際可點到（在視窗內、沒有被裁切或遮住）的外部連結；其餘應在「更多連結」選單中 */
+const reachableLinks = (selector) =>
+    page.$$eval(selector, (links) =>
+        links
+            .filter((a) => {
+                const r = a.getBoundingClientRect();
+                if (r.width === 0 || r.height === 0) return false;
+                const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+                return !!hit && a.contains(hit);
+            })
+            .map((a) => a.href)
+    );
+/** 筆記欄完整位於視窗內，且沒有被其他內容蓋住 */
+const noteVisible = (p) =>
+    p.evaluate(() => {
+        const area = document.querySelector("#fi-card textarea[data-role='note']");
+        const r = area?.getBoundingClientRect();
+        if (!r || r.height === 0) return { ok: false, detail: "筆記欄沒有顯示" };
+        const x = r.left + r.width / 2;
+        const ok = r.top >= 0 && r.bottom <= innerHeight && [r.top + 3, r.bottom - 3].every((y) => document.elementFromPoint(x, y) === area);
+        return { ok, detail: `top ${Math.round(r.top)} / bottom ${Math.round(r.bottom)} / 視窗高 ${innerHeight}` };
+    });
 const cardFor = (id) => page.waitForFunction((t) => document.querySelector("#fi-card")?.dataset.stockId === t, id, { timeout: 15_000 });
 
 try {
@@ -114,6 +136,7 @@ try {
             id: card.dataset.stockId,
             states: Object.fromEntries([...card.querySelectorAll(".fi-section")].map((s) => [s.dataset.section, s.dataset.state])),
             text: card.innerText,
+            failures: [...card.querySelectorAll('.fi-section[data-state="error"], .fi-section .fi-error, .fi-section .fi-partial')].map((e) => `${e.closest(".fi-section").dataset.section}: ${e.textContent.trim().slice(0, 80)}`),
             summary: [...card.querySelectorAll(".fi-summary__item")].map((x) => x.textContent.trim()),
             majorRows: card.querySelectorAll('[data-section="major"] tbody tr').length,
             barWidths: [...card.querySelectorAll(".fi-bar, .fi-mix__track")].filter((b) => b.offsetParent !== null).map((b) => b.getBoundingClientRect().width),
@@ -126,6 +149,7 @@ try {
     });
     check("卡片對應目前個股", info.id === STOCK);
     check("所有區塊皆已完成（無載入中）", Object.values(info.states).every((s) => s !== "loading"), JSON.stringify(info.states));
+    check("沒有區塊載入失敗", info.failures.length === 0, info.failures.join(" / "));
     check("卡片內沒有 undefined / NaN", !/undefined|NaN/.test(info.text));
     check("主力買賣表格 5 列", info.majorRows === 5);
     check("可見的長條圖都有實際寬度", info.barWidths.length > 0 && info.barWidths.every((w) => w > 0), info.barWidths.join(","));
@@ -138,6 +162,91 @@ try {
     check("淺色模式偵測", info.theme === "light", info.theme);
     await shot(page, "01-stock-light");
 
+    // 富果首次造訪時會依序跳出「到價通知」「TradingView」等提示，蓋住工具列右側；逐一關閉後才檢查（使用者也需自行關閉一次）
+    const hintClose = page.locator(".card-group-header [class*='-hint'] .close-btn");
+    for (let i = 0; i < 5; i++) {
+        const shown = await hintClose.first().waitFor({ state: "visible", timeout: i === 0 ? 4000 : 1500 }).then(() => true, () => false);
+        if (!shown) break;
+        await hintClose.first().click({ timeout: 3000 }).catch(() => undefined);
+    }
+    await page.waitForTimeout(300);
+
+    // 1b. 工具列：常見寬度下，所有啟用的外部連結都點得到（直接顯示或在「更多連結」選單中）
+    for (const width of [1366, 1600]) {
+        await page.setViewportSize({ width, height: 1000 });
+        await page.waitForTimeout(500);
+        const all = await page.$$eval("#fi-toolbar .fi-toolbar__links a", (links) => links.map((a) => a.href));
+        const inline = await reachableLinks("#fi-toolbar .fi-toolbar__links a:not([hidden])");
+        const more = page.locator("#fi-toolbar [data-action='more-links']");
+        let inMenu = [];
+        if (await more.isVisible()) {
+            await more.click({ timeout: 3000 });
+            inMenu = await reachableLinks("#fi-link-menu a");
+            await shot(page, `01-toolbar-${width}`);
+            await page.keyboard.press("Escape");
+        }
+        const reachable = new Set([...inline, ...inMenu]);
+        const missing = all.filter((href) => !reachable.has(href));
+        check(`工具列外部連結在 ${width}px 寬都點得到`, all.length === 8 && missing.length === 0, `直接 ${inline.length} + 選單 ${inMenu.length} / ${all.length}${missing.length ? `，缺 ${missing.join(" ")}` : ""}`);
+        const controls = await page.$$eval("#fi-toolbar .fi-toolbar__controls button", (buttons) =>
+            buttons.every((b) => {
+                const r = b.getBoundingClientRect();
+                const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+                return !!hit && b.contains(hit);
+            })
+        );
+        check(`工具列按鈕在 ${width}px 寬都點得到`, controls);
+    }
+    await page.setViewportSize({ width: 1600, height: 1000 });
+    await page.waitForTimeout(300);
+
+    // 1c. 新區塊、展開才載入、自選與筆記
+    check("月營收與融資融券區塊有內容", info.states.revenue === "ready" && info.states.margin === "ready", `revenue=${info.states.revenue} margin=${info.states.margin}`);
+    for (const id of ["valuation", "dividend"]) {
+        const section = `#fi-card .fi-section[data-section="${id}"]`;
+        const before = await page.getAttribute(section, "data-state");
+        await page.click(`${section} .fi-section__header`);
+        const loaded = await page
+            .waitForFunction((sel) => !["idle", "loading"].includes(document.querySelector(sel)?.dataset.state ?? "loading"), section, { timeout: 30_000 })
+            .then(
+                () => true,
+                () => false
+            );
+        const after = await page.getAttribute(section, "data-state");
+        check(`展開才載入的區塊：${id}`, before === "idle" && loaded && after === "ready", `${before} → ${after}`);
+    }
+    await page.click("#fi-card [data-action='toggle-watch']");
+    const starred = await page
+        .waitForFunction(() => document.querySelector("#fi-card [data-action='toggle-watch']")?.getAttribute("aria-pressed") === "true", null, { timeout: 5000 })
+        .then(
+            () => true,
+            () => false
+        );
+    check("加入自選", starred);
+    await page.click("#fi-card [data-action='toggle-note']");
+    await page.fill("#fi-card textarea[data-role='note']", "e2e 筆記");
+    const noted = await page
+        .waitForFunction(() => document.querySelector("#fi-card [data-role='note-status']")?.textContent === "已儲存", null, { timeout: 5000 })
+        .then(
+            () => true,
+            () => false
+        );
+    check("筆記自動儲存", noted);
+    // 捲到下方再開啟筆記：標題列固定所以按得到，筆記欄也必須看得到
+    await page.click("#fi-card [data-action='toggle-note']");
+    const cardScroll = await page.evaluate(() => {
+        const card = document.querySelector("#fi-card");
+        card.scrollTop = 800;
+        return card.scrollTop;
+    });
+    await page.click("#fi-card [data-action='toggle-note']");
+    const floatingNote = await noteVisible(page);
+    check("浮動卡片捲動後開啟筆記，筆記欄在可見範圍內", cardScroll > 100 && floatingNote.ok, `捲動 ${cardScroll}，${floatingNote.detail}`);
+    await page.click("#fi-card [data-action='toggle-more']");
+    check("更多動作：複製、下載、比較", (await page.locator("#fi-card [data-role='more'] button:visible").count()) === 3);
+    await shot(page, "01-new-features");
+    await page.click("#fi-card [data-action='toggle-more']");
+
     // 2. 深色模式跟隨
     await page.evaluate(() => (document.querySelector(".body") || document.body).classList.add("dark-theme"));
     await page.waitForFunction(() => document.documentElement.dataset.fiTheme === "dark", null, { timeout: 5000 });
@@ -149,7 +258,10 @@ try {
     await page.waitForFunction(() => document.documentElement.dataset.fiTheme === "light", null, { timeout: 5000 });
 
     // 3. 由相關個股切換（SPA）：在頁面放一個標記，切換後標記仍在才代表沒有整頁重新載入
-    const link = await page.$('#fi-card [data-section="related"] a[data-fi-nav]');
+    // 「相關個股」預設收合：先展開才能點擊
+    const relatedHeader = page.locator('#fi-card .fi-section[data-section="related"] .fi-section__header');
+    if ((await relatedHeader.getAttribute("aria-expanded")) === "false") await relatedHeader.click();
+    const link = await page.$('#fi-card [data-section="related"] a[data-fi-nav]:visible');
     const next = link ? await link.getAttribute("data-fi-nav") : null;
     if (link && next) {
         await page.evaluate(() => {
@@ -218,9 +330,34 @@ try {
     ]) {
         await page.click(`#fi-toolbar [data-position="${pos}"]`);
         await page.waitForTimeout(150);
-        const state = await page.evaluate(() => ({ cls: document.querySelector("#fi-card").className, embedded: !!document.querySelector(".card-group-header #fi-card") }));
+        const state = await page.evaluate(() => ({ cls: document.querySelector("#fi-card").className, embedded: document.querySelector("#fi-card").parentElement === document.querySelector(".card-group-header")?.parentElement }));
         check(`位置：${pos}`, expect ? state.cls.includes(expect) : state.embedded, state.cls);
-        if (pos === "default") await shot(page, "04-embedded");
+        if (pos === "default") {
+            await shot(page, "04-embedded");
+            // 頁首是 sticky：卡片若放在頁首裡，捲動時會釘住並蓋住富果內容
+            const scrolled = await page.evaluate(async () => {
+                const el = document.querySelector("#fi-card");
+                // 找出實際會捲動的祖先（富果改版時可能不同）
+                let scroller = el.parentElement;
+                while (scroller && !(scroller.scrollHeight > scroller.clientHeight + 50 && /auto|scroll/.test(getComputedStyle(scroller).overflowY))) scroller = scroller.parentElement;
+                scroller ??= document.scrollingElement;
+                const before = el.getBoundingClientRect().top;
+                const from = scroller.scrollTop;
+                scroller.scrollTop = from + 700;
+                await new Promise((r) => setTimeout(r, 300));
+                const moved = before - el.getBoundingClientRect().top;
+                const distance = scroller.scrollTop - from;
+                scroller.scrollTop = from;
+                return { moved: Math.round(moved), distance: Math.round(distance), scroller: scroller.className || scroller.tagName };
+            });
+            // 富果捲動時會改變頁首高度，位移不會剛好相等；卡住不動時 moved 會接近 0
+            check("嵌入的卡片隨頁面捲動", scrolled.distance > 100 && scrolled.moved > scrolled.distance * 0.8, JSON.stringify(scrolled));
+            const noteToggle = "#fi-card [data-action='toggle-note']";
+            if ((await page.getAttribute(noteToggle, "aria-expanded")) === "false") await page.click(noteToggle);
+            const embeddedNote = await noteVisible(page);
+            check("嵌入的卡片開啟筆記，筆記欄在可見範圍內", embeddedNote.ok, embeddedNote.detail);
+            await page.click(noteToggle);
+        }
     }
     await page.click("#fi-card [data-action='hide-card']");
     check("✕ 隱藏卡片並同步工具列開關", await page.evaluate(() => document.querySelector("#fi-card").hidden && !document.querySelector("#fi-toolbar input[data-action='visible']").checked));
@@ -232,7 +369,25 @@ try {
     await popup.waitForSelector("#fi-card .fi-section", { timeout: 10_000 });
     check("彈出視窗鏡像資訊卡", (await popup.$$("#fi-card .fi-section")).length >= 8);
     check("彈出時頁面上的卡片暫時隱藏", await page.evaluate(() => document.querySelector("#fi-card").hidden));
+    check("彈出期間工具列顯示「收回」並停用位置按鈕", await page.evaluate(() => /收回/.test(document.querySelector("#fi-toolbar [data-action='popout']").textContent) && document.querySelector("#fi-toolbar [data-position='left']").disabled));
     await shot(popup, "05-popup");
+    const popupHeader = await popup.evaluate(async () => {
+        scrollTo(0, 800);
+        await new Promise((r) => setTimeout(r, 300));
+        const r = document.querySelector("#fi-card .fi-card__header").getBoundingClientRect();
+        return { scrollY: Math.round(scrollY), top: Math.round(r.top) };
+    });
+    check("彈出視窗捲動後標題列固定在頂端", popupHeader.scrollY > 100 && popupHeader.top === 0, JSON.stringify(popupHeader));
+    await shot(popup, "05-popup-scrolled");
+    const popupToggle = "#fi-card [data-action='toggle-note']";
+    if ((await popup.getAttribute(popupToggle, "aria-expanded")) === "true") {
+        await popup.click(popupToggle);
+        await popup.waitForTimeout(200);
+        await popup.evaluate(() => scrollTo(0, 800));
+    }
+    await popup.click(popupToggle);
+    const popupNote = await noteVisible(popup);
+    check("彈出視窗捲動後開啟筆記，筆記欄在可見範圍內", popupNote.ok, popupNote.detail);
     await popup.close();
     await page.waitForTimeout(800);
     check("關閉彈出視窗後恢復顯示", !(await page.evaluate(() => document.querySelector("#fi-card").hidden)));
@@ -297,7 +452,10 @@ try {
     check("設定頁正常顯示", (await options.$$("input[data-link]")).length === 8);
     await shot(options, "06-options", { fullPage: true });
 } catch (error) {
-    check("執行過程未發生例外", false, error instanceof Error ? error.message.split("\n")[0] : String(error));
+    // Playwright 的訊息含有等待對象與被哪個元素遮住，保留關鍵幾行方便判斷
+    const lines = error instanceof Error ? `${error.message}\n${error.stack ?? ""}`.split("\n") : [String(error)];
+    const detail = [lines[0], ...new Set(lines.slice(1).filter((l) => /waiting for|intercepts|not visible|e2e\.mjs/.test(l)).map((l) => l.trim()))].slice(0, 6).join(" | ");
+    check("執行過程未發生例外", false, detail);
     await shot(page, "error").catch(() => undefined);
 } finally {
     check("沒有 JavaScript 錯誤", errors.length === 0, errors.slice(0, 3).join(" | "));

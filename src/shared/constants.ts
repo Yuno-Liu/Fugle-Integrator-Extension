@@ -33,11 +33,27 @@ export const TTL = {
     chip: 20 * MINUTE, // 主力買賣、連續買賣超、持股比
     fundamentals: 6 * HOUR, // 全市場財務指標
     finmind: 30 * MINUTE,
+    revenue: 12 * HOUR, // 月營收、股利、季財報：每月 / 每季才更新
+    dividends: 12 * HOUR,
+    quarterly: 12 * HOUR,
+    valuation: 6 * HOUR,
+    margin: 1 * HOUR, // 融資融券：盤後約 21:00 更新
+    alerts: 30 * MINUTE, // 注意 / 處置：盤後公布，隔日即生效
+    announcements: 1 * HOUR,
     stockDb: 24 * HOUR,
 } as const;
 
 /** 網路失敗時，允許回傳過期快取的最長時間 */
 export const STALE_IF_ERROR_MS = 7 * 24 * HOUR;
+
+/**
+ * 注意 / 處置資料允許使用過期快取的最長時間。
+ * 📌 處置於公布次日生效，過舊的清單會漏掉新的處置；寧可顯示「無法確認」。
+ */
+export const ALERT_STALE_MS = 2 * HOUR;
+
+/** 來源以 403 / 503 阻擋後，多久內不再嘗試（使用者主動重新整理時除外） */
+export const BLOCKED_TTL_MS = 45 * MINUTE;
 
 /** 持久快取中超過此時間的項目會在啟動時清除 */
 export const CACHE_PURGE_AGE_MS = 8 * 24 * HOUR;
@@ -74,6 +90,8 @@ export type RelationKey = keyof typeof RELATION_TYPES;
 /** 主力買賣統計區間（天） */
 export const MAJOR_PERIODS = [1, 3, 5, 10, 20] as const;
 
+export type FinmindDataset = "TaiwanStockMonthRevenue" | "TaiwanStockDividend" | "TaiwanStockMarginPurchaseShortSale" | "TaiwanStockPER" | "TaiwanStockFinancialStatements";
+
 export const API = {
     industry: (s: string) => `${ESUN}/12/d4/7f/twstockdata.xdjjson?x=Stock-Basic0006-1&a=AS${id(s)}`,
     concept: (s: string) => `${ESUN}/d3/2e/ee/twstockdata.xdjjson?x=Stock-Basic0006-2&a=AS${id(s)}&b=XQ`,
@@ -87,6 +105,19 @@ export const API = {
     etfHolding: (s: string) => `https://www.findbillion.com/api/strategy/v2/strategy/etf_hold_reverse/?stock_country=tw&stock_symbol=${id(s)}`,
     /** FinMind 每日成交量（僅在玉山資料缺少區間成交量時作為備援） */
     finmindVolume: (s: string, startDate: string, endDate: string) => `https://api.finmindtrade.com/api/v4/data?dataset=TaiwanStockPrice&data_id=${id(s)}&start_date=${startDate}&end_date=${endDate}`,
+    /** FinMind 個股資料集（startDate 為 YYYY-MM-DD，至最新一筆） */
+    finmind: (dataset: FinmindDataset, s: string, startDate: string) => `https://api.finmindtrade.com/api/v4/data?dataset=${dataset}&data_id=${id(s)}&start_date=${startDate}`,
+    /** 證交所處置公告：回傳「處置期間與查詢區間重疊」的項目（日期為 YYYYMMDD） */
+    twseDisposal: (start: string, end: string) => `https://www.twse.com.tw/rwd/zh/announcement/punish?response=json&startDate=${start}&endDate=${end}`,
+    /** 證交所注意股票：不帶日期區間時只會回空清單 */
+    twseAttention: (start: string, end: string) => `https://www.twse.com.tw/rwd/zh/announcement/notice?response=json&querytype=1&startDate=${start}&endDate=${end}`,
+    tpexDisposal: "https://www.tpex.org.tw/openapi/v1/tpex_disposal_information",
+    tpexAttention: "https://www.tpex.org.tw/openapi/v1/tpex_trading_warning_information",
+    /** 重大訊息：上市 / 上櫃，僅含最近一個公告日 */
+    twseAnnouncements: "https://openapi.twse.com.tw/v1/opendata/t187ap04_L",
+    tpexAnnouncements: "https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap04_O",
+    /** 集保股權分散表：全市場、最新一週的 CSV（約 2.4 MB） */
+    tdccHolders: "https://opendata.tdcc.com.tw/getOD.ashx?id=1-5",
 } as const;
 
 interface MarketListDef {
@@ -125,8 +156,28 @@ export type MarketListId = keyof typeof MARKET_LISTS;
 export const STOCK_DB_REMOTE_URL = "https://raw.githubusercontent.com/Yuno-Liu/Fugle-Integrator-Extension/refs/heads/main/stock-data.json";
 export const STOCK_DB_BUNDLED_PATH = "stock-data.json";
 
-/** background 允許連線的主機（防止被當成任意網址代理） */
-export const ALLOWED_HOSTS: readonly string[] = ["sjis.esunsec.com.tw", "www.findbillion.com", "api.finmindtrade.com", "raw.githubusercontent.com"];
+/**
+ * background 允許連線的主機（防止被當成任意網址代理）。
+ * 📌 第二行屬於選用功能，送出請求前必須先確認使用者已授權。
+ */
+export const ALLOWED_HOSTS: readonly string[] = [
+    ...["sjis.esunsec.com.tw", "www.findbillion.com", "api.finmindtrade.com", "raw.githubusercontent.com"],
+    ...["www.twse.com.tw", "openapi.twse.com.tw", "www.tpex.org.tw", "opendata.tdcc.com.tw"],
+];
+
+/**
+ * 選用功能：需要額外的網站權限，預設關閉，由使用者在設定頁啟用。
+ * 📌 使用 optional_host_permissions，更新擴充功能時不會跳出權限提示、也不會被停用。
+ * 📌 「是否啟用」以 chrome.permissions 是否已授權為準，不另存設定。
+ *    每項功能都有一個獨有的來源，停用時只移除其他已啟用功能用不到的來源。
+ */
+export const OPTIONAL_FEATURES = {
+    alerts: { title: "注意 / 處置股標籤", origins: ["https://www.twse.com.tw/*", "https://www.tpex.org.tw/*"] },
+    holders: { title: "大戶 / 散戶持股比", origins: ["https://opendata.tdcc.com.tw/*"] },
+    announcements: { title: "公司重大訊息", origins: ["https://openapi.twse.com.tw/*", "https://www.tpex.org.tw/*"] },
+} as const;
+
+export type OptionalFeatureId = keyof typeof OPTIONAL_FEATURES;
 
 // ============================================================================
 // 🧭 富果頁面選擇器
@@ -179,9 +230,17 @@ export const LOCAL_KEYS = {
     sections: "fi.sections",
     theme: "fi.theme",
     hiddenLinks: "fi.hiddenLinks",
+    sectionOrder: "fi.sectionOrder",
+    hiddenSections: "fi.hiddenSections",
+    autoRefresh: "fi.autoRefresh",
+    watchlist: "fi.watchlist",
+    recentStocks: "fi.recentStocks",
     finmindToken: "fi.finmindToken",
     migrated: "fi.migratedFromLocalStorage",
 } as const;
+
+/** 個股筆記的鍵前綴；每檔一個鍵，避免多分頁同時編輯時互相覆蓋 */
+export const NOTE_KEY_PREFIX = "fi.note.";
 
 /** 舊版存放於富果網域 localStorage 的鍵（僅供一次性搬移） */
 export const LEGACY_LOCAL_STORAGE = {
@@ -214,6 +273,12 @@ export const LIMITS = {
     /** 搜尋：個股與分類最多筆數 */
     searchStocks: 20,
     searchCategories: 30,
+    /** 自選清單、最近瀏覽、並排比較的上限 */
+    watchlist: 300,
+    recentStocks: 20,
+    compare: 5,
+    /** 單檔筆記最多字數 */
+    noteLength: 2000,
 } as const;
 
 /** 監看富果頁面變化的輪詢間隔 */

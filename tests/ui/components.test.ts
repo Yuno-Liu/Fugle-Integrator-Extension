@@ -441,7 +441,7 @@ describe("majorContent() — 真實 major1 / major5", () => {
     const raw5 = summarizeMajor(fixture("major5-2330.json"))!;
     const p1 = toMajorPeriod(raw1, 1)!;
     const p5 = toMajorPeriod(raw5, 5)!;
-    const summary: MajorSummary = { periods: [p1, null, p5, null, null] };
+    const summary: MajorSummary = { periods: [p1, null, p5, null, null], failedDays: [] };
 
     test("前提：real data 計算值", () => {
         assert.equal(raw1.netBuy, 12_728_481);
@@ -479,7 +479,7 @@ describe("majorContent() — 真實 major1 / major5", () => {
 
     test("正值占比帶 + 號、長條往上", () => {
         const pos = toMajorPeriod({ date: "2026/11/04", netBuy: 30_000_000, netSell: -10_000_000, volume: 100_000_000 }, 1)!;
-        const tr = all(parse(majorContent({ periods: [pos, null, null, null, null] })), "tbody tr")[0]!;
+        const tr = all(parse(majorContent({ periods: [pos, null, null, null, null], failedDays: [] })), "tbody tr")[0]!;
         assert.deepEqual(cells(tr).slice(1, 5), ["30,000", "10,000", "+20,000", "+20.00%"]);
         assert.ok(tr.querySelector(".fi-bar__fill--up"));
     });
@@ -496,14 +496,14 @@ describe("majorContent() — 真實 major1 / major5", () => {
         assert.equal(fallback, 53_879_371);
         const p = toMajorPeriod({ ...raw1, volume: null }, 1, fallback)!;
         assert.equal(p.volumeSource, "finmind");
-        const f = parse(majorContent({ periods: [p, null, p5, null, null] }));
+        const f = parse(majorContent({ periods: [p, null, p5, null, null], failedDays: [] }));
         assert.match(text(f.querySelector(".fi-note")), /部分區間成交量取自 FinMind/);
     });
 
     test("全部區間皆無資料 → null；majorMeta", () => {
-        assert.equal(majorContent({ periods: [null, null, null, null, null] }), null);
+        assert.equal(majorContent({ periods: [null, null, null, null, null], failedDays: [] }), null);
         assert.equal(majorMeta(summary), "主1 -21.73%");
-        assert.equal(majorMeta({ periods: [null, null, p5, null, null] }), "");
+        assert.equal(majorMeta({ periods: [null, null, p5, null, null], failedDays: [] }), "");
     });
 
     test("不出現 NaN / undefined", () => {
@@ -562,7 +562,9 @@ describe("continuousContent() / continuousMeta() — 真實 market 清單", () =
         const [trust, foreign] = rowsOf(m);
         assert.deepEqual(cells(trust!), ["投信", "3.92%", "—", "—", "—"]);
         assert.deepEqual(cells(foreign!), ["外資", "68.31%", "—", "—", "—"]);
-        assert.equal(parse(continuousContent(m)).querySelector(".fi-note"), null);
+        // 沒有連買連賣資料時，資料日改取自持股比清單
+        assert.ok(m.holdDate);
+        assert.equal(text(parse(continuousContent(m)).querySelector(".fi-note")), `資料日 ${m.holdDate}`);
         assert.equal(continuousMeta(m), "");
     });
 
@@ -664,7 +666,7 @@ describe("relationContent / investContent / relationMeta", () => {
 
     test("部分失敗附註；全部為空 → null", () => {
         const f = parse(relationContent(GROUPS, emptyRelations({ suppliers: SUPPLIERS, failed: 2 }), "2330"));
-        assert.equal(text(all(f, ".fi-note").at(-1)), "部分關係資料載入失敗（2 類）");
+        assert.equal(text(all(f, ".fi-note").at(-1)), "有 2 類關係資料載入失敗，未列出的類別不代表沒有");
         assert.equal(relationContent([], emptyRelations(), "2330"), null);
         assert.equal(relationContent([], null, "2330"), null);
         // 只有集團、沒有關係資料（null）仍可輸出
@@ -1057,8 +1059,9 @@ describe("financeContent()", () => {
 
     test("部分全市場清單載入失敗時附註", () => {
         const f = parse(financeContent(snapshot("2330", ["roe", "roa"]), BASIC_2330, PRICE_2330));
-        assert.equal(text(all(f, ".fi-note").at(-1)), "部分全市場資料載入失敗（2 份）");
-        assert.equal(kpis(f)["ROE（單季）"], "—");
+        assert.equal(text(all(f, ".fi-note").at(-1)), "標示「暫缺」的指標為載入失敗，不代表沒有資料");
+        assert.equal(kpis(f)["ROE（單季）"], "暫缺");
+        assert.notEqual(kpis(f)["本益比"], "暫缺");
     });
 });
 
@@ -1106,14 +1109,14 @@ describe("relatedContent()", () => {
         for (const body of all(three, ".fi-cat__body")) assert.equal(body.hasAttribute("hidden"), false);
     });
 
-    test("成員為富果連結；總數多於顯示數時提供「全部 N 檔 →」", () => {
+    test("成員為富果連結；總數多於顯示數時提供「查看全部 →」；檔數不含目前個股，因此標示「其他」", () => {
         const f = parse(relatedContent(groups({ 產業: [cat("產業", "晶圓代工", 10, 25), cat("產業", "IC製造", 3)] })));
         const [big, small] = all(f, ".fi-cat");
-        assert.equal(text(big!.querySelector(".fi-cat__count")), "25 檔");
+        assert.equal(text(big!.querySelector(".fi-cat__count")), "其他 25 檔");
         assert.equal(all(big!, "a.fi-chip").length, 10);
         assert.equal(big!.querySelector("a.fi-chip")?.getAttribute("href"), "/ai/2000");
         const more = big!.querySelector("button.fi-more");
-        assert.equal(text(more), "全部 25 檔 →");
+        assert.equal(text(more), "查看全部 →");
         assert.equal(more?.getAttribute("data-action"), "category");
         assert.equal(more?.getAttribute("data-type"), "產業");
         assert.equal(more?.getAttribute("data-name"), "晶圓代工");

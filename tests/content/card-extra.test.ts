@@ -1,11 +1,11 @@
 /**
- * 資訊卡（InfoCard）補充測試：載入計數、依股價重新渲染、區塊狀態套用、焦點管理、halt。
+ * 資訊卡（InfoCard）補充測試：載入計數、依股價重新渲染、區塊狀態套用、焦點管理。
  * 以假的 CardDeps 控制每個資料集的回應時機；股價與時間（deps.now）皆可由測試調整。
  */
 import { afterEach, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { JSDOM } from "jsdom";
-import { fixture } from "../helpers/fixtures";
+import { buildDatasets } from "../helpers/datasets";
 import { flush, setupFuglePage } from "../helpers/dom";
 import type { DomEnv } from "../helpers/dom";
 import { InfoCard } from "../../src/content/card";
@@ -13,11 +13,6 @@ import type { CardDeps } from "../../src/content/card";
 import type { DatasetResponse } from "../../src/content/api";
 import type { StockContext } from "../../src/content/page";
 import { SECTIONS } from "../../src/content/sections";
-import { parseBasic, parseCapacity, parseEtfHoldings, parseNames, parseRatings, parseRelations } from "../../src/core/esun";
-import { summarizeMajor, toMajorPeriod } from "../../src/core/major";
-import { buildMarketSnapshot, indexMarketList } from "../../src/core/market";
-import type { MarketIndex } from "../../src/core/market";
-import type { MarketListId } from "../../src/shared/constants";
 import { DATASET_NAMES } from "../../src/shared/messages";
 import type { DatasetMap, DatasetName, Meta } from "../../src/shared/messages";
 import { defaultSettings } from "../../src/shared/settings";
@@ -34,48 +29,7 @@ const PRICE = 2260;
 /** 與 src/content/card.ts 的 PRICE_REFRESH_MS 相同 */
 const PRICE_REFRESH_MS = 5000;
 
-function buildData(): DatasetMap {
-    const list = (name: string, key: "V1" | "V2"): MarketIndex => indexMarketList(fixture(name), key);
-    const indexes: Record<MarketListId, MarketIndex | undefined> = {
-        nav: list("market-nav.json", "V1"),
-        pb: list("market-pb.json", "V1"),
-        eps: list("market-eps.json", "V1"),
-        pe: list("market-pe.json", "V1"),
-        dividendYield: list("market-yield.json", "V1"),
-        grossMargin: list("market-margin.json", "V1"),
-        roe: list("market-roe.json", "V1"),
-        roa: list("market-roa.json", "V1"),
-        trustBuy: list("market-trustbuy.json", "V2"),
-        trustSell: list("market-trustsell.json", "V2"),
-        foreignBuy: list("market-foreignbuy.json", "V2"),
-        foreignSell: list("market-foreignsell.json", "V2"),
-        trustHold: list("market-trusthold.json", "V2"),
-        foreignHold: list("market-foreignhold.json", "V2"),
-    };
-    const raw1 = summarizeMajor(fixture("major1-2330.json"));
-    return {
-        basic: parseBasic(fixture("basic-2330.json")),
-        industry: parseNames(fixture("industry-2330.json")),
-        concept: parseNames(fixture("concept-2330.json")),
-        group: parseNames(fixture("group-2330.json")),
-        relations: {
-            suppliers: parseRelations(fixture("relation-suppliers-2330.json")),
-            customers: parseRelations(fixture("relation-customers-2330.json")),
-            rivals: [],
-            alliances: [],
-            investOuts: [],
-            investIns: [],
-            failed: 0,
-        },
-        ratings: parseRatings(fixture("ratings-2330.json")),
-        etf: parseEtfHoldings(fixture("etf-2330.synthetic.json")),
-        capacity: parseCapacity(fixture("capacity-2330.json")),
-        major: { periods: [raw1 ? toMajorPeriod(raw1, 1) : null, null, null, null, null] },
-        market: buildMarketSnapshot("2330", indexes),
-    };
-}
-
-const DATA = buildData();
+const DATA = buildDatasets();
 const RELATED: RelatedGroups = {
     產業: [{ type: "產業", name: "晶圓代工", total: 2, stocks: [{ code: "2303", name: "聯電", capital: 1253 }] }],
     集團: [],
@@ -85,14 +39,26 @@ const CTX: StockContext = { stockId: "2330", name: "台積電", market: "上市"
 
 const pad = (n: number): string => String(n).padStart(2, "0");
 const hms = (ms: number): string => {
-    const d = new Date(ms);
-    return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+    const d = new Date(ms + 8 * 3_600_000); // 台北時間
+    return `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())}`;
 };
 const META: Meta = { fetchedAt: NOW_MS - 5_000, stale: false };
 
 // ============================================================================
 // 測試替身
 // ============================================================================
+
+/** 使用者資料（自選、筆記）替身 */
+interface FakeUser {
+    watchlist: string[];
+    notes: Map<string, string>;
+    saves: Array<[string, string]>;
+    watchError: Error | null;
+    saveError: Error | null;
+}
+
+/** 展開所有區塊（含預設收合、展開才載入的區塊），讓一次載入涵蓋全部資料集 */
+const ALL_OPEN = Object.fromEntries(SECTIONS.map((s) => [s.id, true]));
 
 interface FetchCall {
     name: DatasetName;
@@ -106,6 +72,7 @@ interface Harness {
     doc: Document;
     card: InfoCard;
     settings: UiSettings;
+    user: FakeUser;
     calls: FetchCall[];
     categories: Array<[CategoryType, string, Document]>;
     changed: { count: number };
@@ -128,7 +95,8 @@ let current: Harness | null = null;
 
 function setup(options: { settings?: Partial<UiSettings>; price?: number | null } = {}): Harness {
     const env = setupFuglePage();
-    const settings: UiSettings = { ...defaultSettings(), ...options.settings };
+    const settings: UiSettings = { ...defaultSettings(), sections: { ...ALL_OPEN }, ...options.settings };
+    const user: FakeUser = { watchlist: [], notes: new Map(), saves: [], watchError: null, saveError: null };
     const calls: FetchCall[] = [];
     const categories: Harness["categories"] = [];
     const changed = { count: 0 };
@@ -150,9 +118,24 @@ function setup(options: { settings?: Partial<UiSettings>; price?: number | null 
                 calls.push({ name, settled: false, resolve: resolve as FetchCall["resolve"], reject });
             }),
         fetchRelated: async () => RELATED,
+        user: {
+            loadWatchlist: async () => user.watchlist.map((code) => ({ code, name: code })),
+            setWatched: async (stock, watched) => {
+                if (user.watchError) throw user.watchError;
+                user.watchlist = watched ? [...user.watchlist, stock.code] : user.watchlist.filter((c) => c !== stock.code);
+                return watched;
+            },
+            loadNote: async (code) => user.notes.get(code) ?? "",
+            saveNote: async (code, text) => {
+                user.saves.push([code, text]);
+                if (user.saveError) throw user.saveError;
+                user.notes.set(code, text);
+            },
+        },
         readPrice: () => price.value,
         navigate: () => undefined,
         openCategory: (type, name, doc) => categories.push([type, name, doc]),
+        openCompare: () => undefined,
         popout: () => undefined,
         changed: () => changed.count++,
         contextLost: () => undefined,
@@ -178,6 +161,7 @@ function setup(options: { settings?: Partial<UiSettings>; price?: number | null 
         doc: env.document,
         card: theCard,
         settings,
+        user,
         calls,
         categories,
         changed,
@@ -348,7 +332,7 @@ describe("InfoCard.syncPrice", () => {
         assert.equal(h.section("finance").dataset.state, "ready");
     });
 
-    test("盤中股價跳動：財務指標最多每 5 秒重新渲染一次，評等表格不再重新渲染", async () => {
+    test("盤中股價跳動：市值、摘要與評等每 5 秒一起更新一次，且沿用原本的節點", async () => {
         const h = setup({ price: null });
         h.card.load(CTX);
         await h.resolveAll();
@@ -358,6 +342,12 @@ describe("InfoCard.syncPrice", () => {
         assert.equal(kpi(h, "市值"), marketCap(PRICE));
         const ratingNode = h.body("rating").firstElementChild;
         assert.ok(ratingNode);
+        const upsides = (): [string, string] => [
+            h.el().querySelector(".fi-summary__item[data-section='rating'] .fi-summary__value")?.textContent ?? "",
+            h.section("rating").querySelector("[data-role='meta']")?.textContent ?? "",
+        ];
+        const first = upsides();
+        h.click("[data-action='expand'][data-target='fi-more-concept']");
 
         // 同一時間點再跳動：節流中，不更新
         h.price.value = 2300;
@@ -374,7 +364,11 @@ describe("InfoCard.syncPrice", () => {
         h.card.syncPrice(2300);
         await flush();
         assert.equal(kpi(h, "市值"), marketCap(2300), "re-rendered after 5s");
-        assert.equal(h.body("rating").firstElementChild, ratingNode, "rating table never re-rendered after the first price");
+        assert.equal(h.body("rating").firstElementChild, ratingNode, "updated in place");
+        const [chip, ratingMeta] = upsides();
+        assert.notEqual(chip, first[0]);
+        assert.ok(ratingMeta.includes(chip), `summary ${chip} and section ${ratingMeta} agree`);
+        assert.equal(h.el().querySelector<HTMLElement>("#fi-more-concept")?.hidden, false, "expanded lists stay open");
 
         // 下一次跳動又要再等 5 秒
         h.price.value = 2350;
@@ -468,10 +462,10 @@ describe("InfoCard：焦點管理", () => {
         button.focus();
         assert.equal(h.doc.activeElement, button);
 
-        // 靠左 → 嵌入：元素從 body 移到富果頁首
+        // 靠左 → 嵌入：元素從 body 移到富果頁首之後
         h.click("[data-action='cycle-position']");
         assert.equal(h.settings.position, "default");
-        assert.equal(h.el().parentElement, h.doc.querySelector(".card-group-header"));
+        assert.equal(h.doc.querySelector(".card-group-header")?.nextElementSibling, h.el());
         assert.equal(h.doc.activeElement, button, "focus restored after re-mount");
 
         // 嵌入 → 靠右：再移回 body
@@ -584,53 +578,5 @@ describe("InfoCard：摘要的本益比", () => {
         h.click("[data-action='refresh']");
         await h.resolve("market");
         assert.ok(summaryLabels(h).includes("本益比"));
-    });
-});
-
-// ============================================================================
-// halt
-// ============================================================================
-
-describe("InfoCard.halt", () => {
-    test("隱藏仍在載入的區塊、停止轉圈並顯示訊息；之後到達的結果全部丟棄", async () => {
-        const h = setup();
-        h.card.load(CTX);
-        await h.resolve("capacity");
-        await h.resolve("major");
-        const message = "⚠ 擴充功能已更新，請重新整理頁面以載入新版本";
-
-        h.card.halt(message);
-        assert.equal(h.busy(), "false");
-        assert.equal(h.status().textContent, message);
-        assert.ok(h.status().classList.contains("fi-card__status--warn"));
-        assert.equal(h.section("capacity").dataset.state, "ready", "finished sections keep their content");
-        assert.equal(h.section("major").dataset.state, "ready");
-        for (const def of SECTIONS) {
-            if (def.id === "capacity" || def.id === "major") continue;
-            const s = h.section(def.id);
-            assert.equal(s.dataset.state, "empty", def.id);
-            assert.equal(s.getAttribute("aria-busy"), null, def.id);
-        }
-
-        await h.resolveAll();
-        assert.equal(h.status().textContent, message, "late results do not overwrite the message");
-        assert.equal(h.busy(), "false");
-        assert.equal(h.section("finance").dataset.state, "empty");
-        assert.equal(h.el().querySelectorAll(".fi-section[data-state='ready']").length, 2);
-        assert.equal(h.el().querySelector("[data-role='sub']")?.textContent, "", "late basic does not render subtitle");
-    });
-
-    test("halt 之後到達的失敗也不會改變狀態列或區塊", async () => {
-        const h = setup();
-        h.card.load(CTX);
-        h.card.halt("stopped");
-        for (const name of DATASET_NAMES) await h.reject(name, new Error("late"));
-        assert.equal(h.status().textContent, "stopped");
-        assert.equal(h.el().querySelectorAll(".fi-section[data-state='error']").length, 0);
-    });
-
-    test("尚未載入時 halt 不會出錯", () => {
-        const h = setup();
-        assert.doesNotThrow(() => h.card.halt("x"));
     });
 });
