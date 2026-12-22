@@ -348,7 +348,14 @@ export class InfoCard {
                     return res.data;
                 },
                 (error: unknown) => {
-                    if (gen === this.generation) (isPermissionError(error) ? this.denied : this.failed).add(name);
+                    if (gen === this.generation) {
+                        (isPermissionError(error) ? this.denied : this.failed).add(name);
+                        // 「沒有公告」只在剛確認時成立：更新失敗後不可再匯出先前的空清單（舊公告各自帶有日期，可保留）
+                        if (name === "announcements" && (isPermissionError(error) || !this.resolved.announcements?.length)) {
+                            delete this.resolved.announcements;
+                            this.metas.delete(name);
+                        }
+                    }
                     throw error;
                 }
             );

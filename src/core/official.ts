@@ -15,7 +15,14 @@ import { roundTo } from "./finmind";
 
 type Row = Record<string, unknown>;
 
-const text = (value: unknown): string => (typeof value === "string" || typeof value === "number" ? String(value).trim() : "");
+/** 官方資料把 Big5 以外的字寫成 &#24198; 這類數字實體；還原成文字（輸出時仍會跳脫）。無效的字碼與控制字元保留原文 */
+const decodeEntities = (value: string): string =>
+    value.replace(/&#(?:(\d{1,7})|x([0-9a-f]{1,6}));/gi, (raw, dec?: string, hex?: string) => {
+        const code = dec ? Number(dec) : parseInt(hex ?? "", 16);
+        return code < 0x20 || (code >= 0x7f && code < 0xa0) || (code >= 0xd800 && code <= 0xdfff) || code > 0x10ffff ? raw : String.fromCodePoint(code);
+    });
+
+const text = (value: unknown): string => (typeof value === "string" || typeof value === "number" ? decodeEntities(String(value)).trim() : "");
 
 // ============================================================================
 // 民國日期

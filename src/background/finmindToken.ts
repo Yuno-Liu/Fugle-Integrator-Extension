@@ -18,6 +18,7 @@ export const isSendableToken = (token: string): boolean => /^[\x21-\x7e]+$/.test
 /**
  * 以一天份的成交量查詢確認 Token 是否有效。
  * 📌 HTTP 400 也可能是來源本身異常，因此再以不帶 Token 的相同請求確認；無法判斷時拋出錯誤。
+ *    不帶 Token 得到 402 / 429（額度用完）代表來源能正常回應，被拒絕的原因就是 Token。
  */
 export async function checkFinmindToken(token: string, deps: Pick<CacheDeps, "fetch" | "now">, timeoutMs = FETCH_TIMEOUT_MS): Promise<boolean> {
     if (!token) throw new Error("尚未設定 Token");
@@ -44,5 +45,5 @@ export async function checkFinmindToken(token: string, deps: Pick<CacheDeps, "fe
     if (status === 200) return true;
     if (!isAuthRejected(status)) return fail(status);
     const anonymous = await request({});
-    return anonymous === 200 ? false : fail(anonymous);
+    return [200, 402, 429].includes(anonymous) ? false : fail(anonymous);
 }
