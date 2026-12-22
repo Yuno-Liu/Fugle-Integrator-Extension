@@ -139,6 +139,7 @@ function setup(options: { settings?: Partial<UiSettings>; price?: number | null 
         popout: () => undefined,
         changed: () => changed.count++,
         contextLost: () => undefined,
+        noteLost: () => undefined,
         now: () => new Date(clock.ms),
     };
     card = new InfoCard(deps);

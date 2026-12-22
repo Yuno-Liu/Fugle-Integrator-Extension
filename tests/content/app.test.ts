@@ -491,4 +491,29 @@ describe("App：擴充功能更新後 context 失效", () => {
         assert.equal(notice(doc)?.querySelector("textarea")?.value, "還沒存的 <b>想法</b>");
         assert.equal(notice(doc)?.querySelector("b"), null);
     });
+
+    test("換股時筆記儲存失敗：提示條保留內容，之後擴充功能更新也不會遺失", async (t) => {
+        t.mock.method(console, "warn", () => undefined);
+        const { env, doc, fake, app } = setup();
+        await app.start();
+        await waitFor(() => doc.querySelector<HTMLTextAreaElement>("#fi-memo textarea")?.readOnly === false, 3000);
+        const area = doc.querySelector<HTMLTextAreaElement>("#fi-memo textarea");
+        assert.ok(area);
+        t.mock.method(fake.chrome.storage.local, "set", async () => {
+            throw new Error("QUOTA");
+        });
+        area.value = "2330 的想法";
+        area.dispatchEvent(new env.window.Event("input", { bubbles: true }));
+        setStockOnPage(doc, "2454", "聯發科");
+        app.tick();
+        await waitFor(() => notice(doc) !== null, 3000);
+        assert.match(notice(doc)?.textContent ?? "", /2330 的筆記儲存失敗/);
+        assert.equal(notice(doc)?.querySelector("textarea")?.value, "2330 的想法");
+
+        fake.invalidate();
+        app.tick();
+        assert.match(notice(doc)?.textContent ?? "", /已更新/);
+        assert.equal(notice(doc)?.querySelector("textarea")?.value, "2330 的想法");
+        assert.equal(doc.querySelectorAll(`#${NOTICE_ID}`).length, 1);
+    });
 });

@@ -573,6 +573,23 @@ describe("個股筆記", () => {
         h.user.saveError = null;
     });
 
+    test("切換股票或移除卡片時儲存失敗：交由頁面提示，內容不會遺失", async (t) => {
+        t.mock.method(console, "warn", () => undefined);
+        const h = setup();
+        h.card.load(CTX_2330);
+        await flush();
+        h.user.saveError = new Error("QUOTA");
+        type(h, "想法");
+        h.card.load(CTX_2454);
+        await flush();
+        assert.deepEqual(h.log.noteLost, [["2330", "想法"]]);
+        assert.doesNotMatch(role(h, "note-status").textContent ?? "", /失敗/);
+        type(h, "另一檔");
+        h.card.remove();
+        await flush();
+        assert.deepEqual(h.log.noteLost.at(-1), ["2454", "另一檔"]);
+    });
+
     test("重新整理資料不影響輸入中的筆記", async () => {
         const h = setup();
         h.card.load(CTX_2330);

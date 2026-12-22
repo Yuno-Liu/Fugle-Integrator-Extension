@@ -52,6 +52,8 @@ export class App {
     private readonly clock = new Clock();
 
     private current: StockContext | null = null;
+    /** 儲存失敗、畫面上已看不到的筆記（代號 → 內容） */
+    private readonly lostNotes = new Map<string, string>();
     private missingSince: number | null = null;
     private loop: ReturnType<typeof setInterval> | null = null;
     private theme: ResolvedTheme = "light";
@@ -91,6 +93,10 @@ export class App {
             popout: () => this.popout(),
             changed: () => this.popup.sync(),
             contextLost: () => this.shutdown(),
+            noteLost: (code, text) => {
+                this.lostNotes.set(code, text);
+                this.showLostNotes();
+            },
             now: () => new Date(),
         });
 
@@ -257,7 +263,8 @@ export class App {
      */
     private shutdown(): void {
         if (this.stopped) return;
-        const unsaved = this.card.unsavedNote ?? undefined;
+        const unsaved = this.card.unsavedNote;
+        if (unsaved !== null && this.current) this.lostNotes.set(this.current.stockId, unsaved);
         this.stop();
         closeAllModals();
         this.popup.detach("擴充功能已更新");
@@ -266,7 +273,27 @@ export class App {
         this.clock.remove();
         this.card.remove();
         this.current = null;
-        showNotice("富果整合器已更新，請重新整理頁面以繼續使用", { action: { label: "重新整理", run: () => location.reload() }, unsaved });
+        this.showLostNotes();
+    }
+
+    /** 顯示沒有存成功的筆記供使用者複製；擴充功能已更新時，與「請重新整理」合併成同一則 */
+    private showLostNotes(): void {
+        const notes = [...this.lostNotes];
+        const unsaved = notes.length > 1 ? notes.map(([code, text]) => `【${code}】\n${text}`).join("\n\n") : notes[0]?.[1];
+        if (this.stopped) {
+            showNotice("富果整合器已更新，請重新整理頁面以繼續使用", { action: { label: "重新整理", run: () => location.reload() }, unsaved });
+            return;
+        }
+        const bar = showNotice(`⚠ ${notes.map(([code]) => code).join("、")} 的筆記儲存失敗`, {
+            action: {
+                label: "關閉",
+                run: () => {
+                    this.lostNotes.clear();
+                    bar.remove();
+                },
+            },
+            unsaved,
+        });
     }
 
     /** 停止監看與所有計時器、移除事件監聽（保留畫面上的元素） */
@@ -376,7 +403,8 @@ export class App {
     /** 顯示警告：資訊卡看得到時用狀態列，否則用頁面提示條 */
     private notify(text: string): void {
         if (this.card.visible) this.card.flash(text, true);
-        else showNotice(text);
+        // 不可蓋掉尚未儲存的筆記
+        else if (this.lostNotes.size === 0) showNotice(text);
     }
 
     private openOptions(retry = true): void {

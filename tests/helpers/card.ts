@@ -101,6 +101,7 @@ export interface Harness {
         compare: string[];
         popout: number;
         contextLost: number;
+        noteLost: Array<[string, string]>;
         changed: number;
     };
     el(): HTMLElement;
@@ -122,7 +123,7 @@ export function setup(options: { settings?: Partial<UiSettings>; related?: Relat
     const settings: UiSettings = { ...defaultSettings(), sections: { ...ALL_OPEN }, ...options.settings };
     const user: FakeUser = { watchlist: [], notes: new Map(), saves: [], watchError: null, saveError: null };
     const calls: FetchCall[] = [];
-    const log: Harness["log"] = { setSection: [], patches: [], navigate: [], categories: [], related: [], compare: [], popout: 0, contextLost: 0, changed: 0 };
+    const log: Harness["log"] = { setSection: [], patches: [], navigate: [], categories: [], related: [], compare: [], popout: 0, contextLost: 0, noteLost: [], changed: 0 };
     const price = { value: options.price === undefined ? PRICE : options.price };
     const clock = { ms: NOW.getTime() };
     let card: InfoCard | null = null;
@@ -167,6 +168,7 @@ export function setup(options: { settings?: Partial<UiSettings>; related?: Relat
         popout: () => log.popout++,
         changed: () => log.changed++,
         contextLost: () => log.contextLost++,
+        noteLost: (code, text) => void log.noteLost.push([code, text]),
         now: () => new Date(clock.ms),
     };
     card = new InfoCard(deps);
