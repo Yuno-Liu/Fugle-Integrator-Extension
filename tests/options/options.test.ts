@@ -58,6 +58,9 @@ const linkBox = (id: string): HTMLInputElement => {
     return el;
 };
 
+/** 設定頁載入時會自動查詢資料庫狀態，與這些測試無關 */
+const sentExceptStatus = (c: FakeChromeControl): unknown[] => c.sent.filter((m) => m.type !== "dbStatus");
+
 function press(init: KeyboardEventInit): KeyboardEvent {
     const event = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init });
     shortcutInput().dispatchEvent(event);
@@ -430,15 +433,51 @@ describe("startOptions: FinMind token", () => {
         assert.equal(c.local.has(LOCAL_KEYS.finmindToken), false);
     });
 
-    test("save trims and writes fi.finmindToken", async () => {
-        const c = await start();
+    test("save trims and writes fi.finmindToken，再由背景確認有效；訊息不含 Token", async () => {
+        const c = await start({ handler: (m) => (m.type === "checkToken" ? { ok: true, data: { valid: true } } : undefined) });
         byId<HTMLInputElement>("token-input").value = "  abc123  ";
         byId("save-token").click();
         await settle();
         assert.equal(c.local.get(LOCAL_KEYS.finmindToken), "abc123");
         const status = byId("token-status");
-        assert.equal(status.textContent, "✅ Token 已儲存");
+        assert.equal(status.textContent, "✅ Token 已儲存，並已確認有效");
         assert.ok(status.classList.contains("ok"));
+        assert.deepEqual(sentExceptStatus(c), [{ type: "checkToken" }]);
+    });
+
+    test("Token 無效 → 仍儲存，但持續顯示警告並說明會不帶 Token 取得資料", async () => {
+        const c = await start({ handler: (m) => (m.type === "checkToken" ? { ok: true, data: { valid: false } } : undefined) });
+        byId<HTMLInputElement>("token-input").value = "bad";
+        byId("save-token").click();
+        await settle();
+        mock.timers.tick(60_000);
+        assert.equal(c.local.get(LOCAL_KEYS.finmindToken), "bad");
+        const status = byId("token-status");
+        assert.match(status.textContent ?? "", /這組 Token 無效.*不帶 Token/);
+        assert.ok(status.classList.contains("err"));
+    });
+
+    test("無法確認（離線、額度用盡）→ 仍儲存並說明原因，不說成無效", async () => {
+        const c = await start({ handler: (m) => (m.type === "checkToken" ? { ok: false, error: "網路連線失敗" } : undefined) });
+        byId<HTMLInputElement>("token-input").value = "abc";
+        byId("save-token").click();
+        await settle();
+        assert.equal(c.local.get(LOCAL_KEYS.finmindToken), "abc");
+        assert.equal(byId("token-status").textContent, "✅ Token 已儲存，但目前無法確認是否有效（網路連線失敗）");
+    });
+
+    test("確認期間按下清除 → 較晚回來的結果不蓋掉「已清除」", async () => {
+        let reply: (value: unknown) => void = () => undefined;
+        await start({ handler: (m) => (m.type === "checkToken" ? new Promise((r) => (reply = r)) : undefined) });
+        byId<HTMLInputElement>("token-input").value = "bad";
+        byId("save-token").click();
+        await settle();
+        assert.match(byId("token-status").textContent ?? "", /正在確認/);
+        byId("clear-token").click();
+        await settle();
+        reply({ ok: true, data: { valid: false } });
+        await settle();
+        assert.equal(byId("token-status").textContent, "✅ 已清除 Token");
     });
 
     test("顯示 / 隱藏 toggles input type, label and aria-pressed", async () => {
@@ -473,7 +512,7 @@ describe("startOptions: clear cache", () => {
         const c = await start({ handler: (m) => (m.type === "clearCache" ? { ok: true, data: { cleared: true } } : undefined) });
         byId("clear-cache").click();
         await settle();
-        assert.deepEqual(c.sent, [{ type: "clearCache" }]);
+        assert.deepEqual(sentExceptStatus(c), [{ type: "clearCache" }]);
         const status = byId("cache-status");
         assert.equal(status.textContent, "✅ 已清除快取，下次開啟個股時會重新下載資料");
         assert.ok(status.classList.contains("ok"));
@@ -483,7 +522,7 @@ describe("startOptions: clear cache", () => {
         const c = await start({ handler: () => ({ ok: false, error: "磁碟已滿" }) });
         byId("clear-cache").click();
         await settle();
-        assert.deepEqual(c.sent, [{ type: "clearCache" }]);
+        assert.deepEqual(sentExceptStatus(c), [{ type: "clearCache" }]);
         const status = byId("cache-status");
         assert.equal(status.textContent, "❌ 清除失敗：磁碟已滿");
         assert.ok(status.classList.contains("err"));

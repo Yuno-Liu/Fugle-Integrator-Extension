@@ -7,7 +7,8 @@
 import { afterEach, describe, mock, test } from "node:test";
 import assert from "node:assert/strict";
 import { startBackground } from "../../src/background/main";
-import { API, CACHE_NAME, LOCAL_KEYS, MAJOR_PERIODS, STOCK_DB_BUNDLED_PATH, STOCK_DB_REMOTE_URL } from "../../src/shared/constants";
+import { API, CACHE_NAME, LOCAL_KEYS, MAJOR_PERIODS, OPTIONAL_FEATURES, STOCK_DB_BUNDLED_PATH, STOCK_DB_REMOTE_URL } from "../../src/shared/constants";
+import { STOCK_DB_CACHE_NAME } from "../../src/background/stockdb";
 import type { EsunRow } from "../../src/shared/types";
 import { installFakeChrome } from "../helpers/chrome";
 import type { FakeChromeControl } from "../helpers/chrome";
@@ -60,9 +61,15 @@ afterEach(() => {
  * 安裝 chrome 替身、替換 fetch / caches 後啟動 background。
  * 所有替換都在 afterEach 還原。
  */
-function boot(routes: Routes, opts: { storage?: FakeCacheStorage | null; local?: Record<string, unknown>; version?: string } = {}): Booted {
+function boot(routes: Routes, opts: { storage?: FakeCacheStorage | null; local?: Record<string, unknown>; version?: string; action?: unknown; reason?: string } = {}): Booted {
     const fake = installFakeChrome({ local: opts.local, version: opts.version });
     cleanups.push(() => fake.uninstall());
+    if (opts.action) fake.chrome.action = opts.action;
+    if (opts.reason) {
+        const onInstalled = fake.chrome.runtime.onInstalled;
+        const add = onInstalled.addListener;
+        onInstalled.addListener = (l: (details: unknown) => unknown) => add(() => l({ reason: opts.reason }));
+    }
 
     // 攔截 onMessage.addListener，以便直接檢查監聽器的回傳值
     const listeners: Listener[] = [];
@@ -202,6 +209,13 @@ describe("startBackground：訊息閘道", () => {
         });
     }
 
+    test("checkToken → 使用已儲存的 Token 確認；回應只有是否有效，不含 Token", async () => {
+        const { fake, calls } = boot([["api.finmindtrade.com", (_url, init) => ({ status: (init?.headers as Record<string, string>).Authorization ? 400 : 200, body: {} })]], { local: { [LOCAL_KEYS.finmindToken]: " bad-token " } });
+        assert.deepEqual(await fake.dispatch({ type: "checkToken", token: "ignored" }), { ok: true, data: { valid: false } });
+        assert.equal((calls[0]?.init?.headers as Record<string, string>).Authorization, "Bearer bad-token");
+        assert.equal(calls.length, 2);
+    });
+
     test("ping → 回傳 manifest 版本", async () => {
         const { fake, calls } = boot([], { version: "9.8.7" });
         assert.deepEqual(await fake.dispatch({ type: "ping" }), { ok: true, data: { version: "9.8.7" } });
@@ -225,7 +239,59 @@ describe("startBackground：訊息閘道", () => {
 
         const again: any = await fake.dispatch({ type: "dataset", name: "basic", stockId: "2330" });
         assert.equal(again.ok, true);
+        assert.equal(calls.filter((c) => c.url === API.basic("2330")).length, 2);
+    });
+
+    test("股票資料庫存放在獨立的 Cache Storage；清除快取時一併重置並重新下載", async () => {
+        const { fake, calls, storage } = boot([[(u) => u === BUNDLED_URL, { body: fixture("stock-db-subset.json") }], [(u) => u === STOCK_DB_REMOTE_URL, { body: fixture("stock-db-subset.json") }]]);
+        const refreshed: any = await fake.dispatch({ type: "refreshDb" });
+        assert.equal(refreshed.data.updated, true);
+        assert.equal(refreshed.data.status.source, "remote");
+        assert.ok(storage?.caches.get(STOCK_DB_CACHE_NAME)?.store.has(STOCK_DB_REMOTE_URL));
+        assert.equal(storage?.caches.get(CACHE_NAME)?.store.has(STOCK_DB_REMOTE_URL) ?? false, false);
+
+        await fake.dispatch({ type: "clearCache" });
+        await drain();
+        assert.equal(calls.filter((c) => c.url === STOCK_DB_REMOTE_URL).length, 2);
+        const status: any = await fake.dispatch({ type: "dbStatus" });
+        assert.equal(status.data.source, "remote");
+    });
+
+    const permissionCases: Array<{ name: string; contains: ((p: { origins: string[] }) => Promise<boolean>) | undefined }> = [
+        { name: "未授權", contains: async () => false },
+        { name: "chrome.permissions 拋錯", contains: () => Promise.reject(new Error("bad")) },
+        { name: "沒有 chrome.permissions", contains: undefined },
+    ];
+    for (const c of permissionCases) {
+        test(`選用功能：${c.name} → code "permission"，不送出請求`, async () => {
+            const { fake, calls } = boot([]);
+            fake.chrome.permissions = c.contains ? { contains: c.contains } : undefined;
+            const res: any = await fake.dispatch({ type: "dataset", name: "announcements", stockId: "2330" });
+            assert.deepEqual(res, { ok: false, error: "此功能尚未啟用，請到設定頁授權", code: "permission" });
+            assert.equal(calls.length, 0);
+        });
+    }
+
+    test("選用功能：已授權 → 以該功能的來源確認權限後才請求", async () => {
+        const { fake, calls } = boot([[/t187ap04/, { body: [] }]]);
+        const asked: unknown[] = [];
+        fake.chrome.permissions = {
+            contains: async (p: unknown) => {
+                asked.push(p);
+                return true;
+            },
+        };
+        const res: any = await fake.dispatch({ type: "dataset", name: "announcements", stockId: "2330" });
+        assert.deepEqual(res.data.data, []);
+        assert.deepEqual(asked, [{ origins: [...OPTIONAL_FEATURES.announcements.origins] }]);
         assert.equal(calls.length, 2);
+    });
+
+    test("點擊工具列圖示 → 開啟設定頁", () => {
+        let click: (() => void) | undefined;
+        const { fake } = boot([], { action: { onClicked: { addListener: (l: () => void) => (click = l) } } });
+        click?.();
+        assert.deepEqual(fake.sent, [{ type: "__openOptionsPage" }]);
     });
 
     test("沒有 Cache Storage（globalThis.caches 未定義）時仍以記憶體快取運作", async () => {
@@ -319,6 +385,15 @@ describe("startBackground：安裝 / 啟動後的清理與預載", () => {
         await drain();
         assert.equal(calls.filter((c) => c.url === STOCK_DB_REMOTE_URL).length, 0);
         mock.timers.tick(1);
+        await drain();
+        assert.equal(calls.filter((c) => c.url === STOCK_DB_REMOTE_URL).length, 1);
+    });
+
+    test("onInstalled（更新）：3 秒後立即下載遠端資料庫，不等 15 秒", async () => {
+        mock.timers.enable({ apis: ["setTimeout", "Date"], now: START });
+        const { fake, calls } = boot(dbRoutes({ body: fixture("stock-db-subset.json") }), { reason: "update" });
+        fake.fireInstalled();
+        mock.timers.tick(3000);
         await drain();
         assert.equal(calls.filter((c) => c.url === STOCK_DB_REMOTE_URL).length, 1);
     });

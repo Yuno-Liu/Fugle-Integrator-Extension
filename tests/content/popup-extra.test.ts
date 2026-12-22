@@ -13,6 +13,7 @@ import type { DomEnv } from "../helpers/dom";
 import { PopupMirror, focusSelectorFor } from "../../src/content/popup";
 import { openSearch } from "../../src/content/search";
 import type { RelatedStock } from "../../src/shared/types";
+import { STYLESHEET } from "../../src/ui/styles";
 
 let env: DomEnv;
 let popupDom: JSDOM;
@@ -61,6 +62,8 @@ function makeMirror(card: () => HTMLElement | null, onAction: (target: HTMLEleme
         getTitle: () => "台積電（2330）· 富果整合器",
         getTheme: () => "light",
         onAction: (target) => onAction(target),
+        onEdit: () => undefined,
+        onUnload: () => undefined,
     });
 }
 
@@ -90,7 +93,7 @@ afterEach(() => {
 // ============================================================================
 
 describe("PopupMirror：重新渲染後恢復焦點", () => {
-    test("點擊 toggle-section 改變卡片 → 重新渲染後焦點回到同一個控制項（新節點）", async () => {
+    test("點擊 toggle-section 改變卡片 → 就地更新，焦點留在同一個控制項", async () => {
         const card = pageCard();
         const log: string[] = [];
         const mirror = makeMirror(() => card, cardActions(card, log));
@@ -104,12 +107,10 @@ describe("PopupMirror：重新渲染後恢復焦點", () => {
 
         clickIn(button);
         assert.deepEqual(log, ["toggle-section:basic"]);
-        // 防抖（60ms）後重新渲染
-        await waitFor(() => doc.querySelector("[data-action='toggle-section'][data-section='basic']") !== button, 300);
-        const fresh = doc.querySelector<HTMLElement>("[data-action='toggle-section'][data-section='basic']");
-        assert.ok(fresh && fresh !== button, "re-rendered");
-        assert.equal(fresh.getAttribute("aria-expanded"), "false", "mirrors the page card");
-        assert.equal(doc.activeElement, fresh, "focus restored to the same control");
+        // 防抖（60ms）後同步
+        await waitFor(() => button.getAttribute("aria-expanded") === "false", 300);
+        assert.equal(doc.querySelector("[data-action='toggle-section'][data-section='basic']"), button, "node kept");
+        assert.equal(doc.activeElement, button, "focus untouched");
     });
 
     test("焦點不在卡片內時，重新渲染不會搶焦點", async () => {
@@ -123,6 +124,145 @@ describe("PopupMirror：重新渲染後恢復焦點", () => {
         assert.equal(doc.querySelector("#fi-card [data-role='name']")?.textContent, "聯電");
         assert.equal(doc.activeElement, doc.body);
     });
+});
+
+// ============================================================================
+// 筆記輸入框
+// ============================================================================
+
+describe("PopupMirror：在彈出視窗中編輯筆記", () => {
+    function noteCard(): { card: HTMLElement; source: HTMLTextAreaElement } {
+        const card = pageCard();
+        const source = document.createElement("textarea");
+        source.dataset.role = "note";
+        source.dataset.code = "2330";
+        source.value = "原本的筆記";
+        card.appendChild(source);
+        return { card, source };
+    }
+    const areaIn = (): HTMLTextAreaElement => {
+        const area = popupDoc().querySelector<HTMLTextAreaElement>("#fi-card textarea");
+        assert.ok(area);
+        return area;
+    };
+
+    test("開啟時帶入內容；頁面上的筆記改變後同步", () => {
+        const { card, source } = noteCard();
+        const mirror = makeMirror(() => card);
+        mirror.open();
+        assert.equal(areaIn().value, "原本的筆記");
+        source.value = "頁面上修改";
+        mirror.syncNow();
+        assert.equal(areaIn().value, "頁面上修改");
+    });
+
+    test("輸入中同步鏡像：文字、游標與焦點都保留，其他內容照常更新", () => {
+        const { card, source } = noteCard();
+        const edits: string[] = [];
+        const mirror = new PopupMirror({
+            getCard: () => card,
+            getTitle: () => "t",
+            getTheme: () => "light",
+            onAction: () => undefined,
+            // 與 InfoCard.handleEdit 相同：立即回寫到頁面上的輸入框
+            onEdit: (target, type) => {
+                source.value = (target as HTMLTextAreaElement).value;
+                edits.push(`${type}:${source.value}`);
+            },
+            onUnload: () => undefined,
+        });
+        mirror.open();
+        const area = areaIn();
+        area.focus();
+        area.value = "正在輸入的內容";
+        area.setSelectionRange(2, 4);
+        area.dispatchEvent(new popupDom.window.Event("input", { bubbles: true }));
+        (card.querySelector("[data-role='name']") as HTMLElement).textContent = "台積電 KY";
+        mirror.syncNow();
+        assert.equal(popupDoc().querySelector("[data-role='name']")?.textContent, "台積電 KY");
+        assert.equal(areaIn(), area);
+        assert.equal(area.value, "正在輸入的內容");
+        assert.deepEqual([area.selectionStart, area.selectionEnd], [2, 4]);
+        assert.equal(popupDoc().activeElement, area);
+        area.dispatchEvent(new popupDom.window.FocusEvent("focusout", { bubbles: true }));
+        assert.deepEqual(edits, ["input:正在輸入的內容", "blur:正在輸入的內容"]);
+    });
+
+    test("輸入中切換到另一檔股票 → 改為新股票的筆記，不把舊文字留在新股票下", () => {
+        const { card, source } = noteCard();
+        const mirror = makeMirror(() => card);
+        mirror.open();
+        areaIn().focus();
+        areaIn().value = "2330 的內容";
+        source.dataset.code = "2454";
+        source.value = "聯發科筆記";
+        mirror.syncNow();
+        assert.equal(areaIn().dataset.code, "2454");
+        assert.equal(areaIn().value, "聯發科筆記");
+    });
+});
+
+// ============================================================================
+// 版面：捲動後仍可操作
+// ============================================================================
+
+describe("PopupMirror：捲動後的標題列與筆記欄", () => {
+    test("標題列固定在頂端（不被「嵌入時 static」的規則蓋掉）", () => {
+        const card = pageCard();
+        makeMirror(() => card).open();
+        const header = popupDoc().querySelector<HTMLElement>("#fi-card .fi-card__header");
+        assert.ok(header);
+        assert.equal(popupDom.window.getComputedStyle(header).position, "sticky");
+    });
+
+    test("視窗大小改變時重新量測標題列高度，區塊標題才不會懸空或被蓋住", () => {
+        const card = pageCard();
+        makeMirror(() => card).open();
+        const header = popupDoc().querySelector<HTMLElement>("[data-role='header']");
+        assert.ok(header);
+        Object.defineProperty(header, "offsetHeight", { configurable: true, value: 180 });
+        popupDom.window.dispatchEvent(new popupDom.window.Event("resize"));
+        assert.equal(popupDoc().getElementById("fi-card")?.style.getPropertyValue("--fi-header-h"), "180px");
+    });
+
+    test("捲到下方按 ✎ → 捲回頂端並聚焦筆記欄；收合時不捲動", () => {
+        const card = pageCard();
+        card.querySelector("[data-role='header']")?.insertAdjacentHTML("beforeend", '<button type="button" data-action="toggle-note">✎</button>');
+        card.querySelector("[data-role='header']")?.insertAdjacentHTML("afterend", '<div data-role="memo" hidden><textarea data-role="note" data-code="2330"></textarea></div>');
+        const memo = card.querySelector<HTMLElement>("[data-role='memo']");
+        assert.ok(memo);
+        const mirror = makeMirror(
+            () => card,
+            () => (memo.hidden = !memo.hidden)
+        );
+        mirror.open();
+        const doc = popupDoc();
+        const scroller = doc.scrollingElement ?? doc.documentElement;
+        const button = doc.querySelector("[data-action='toggle-note']");
+        assert.ok(button);
+        scroller.scrollTop = 1500;
+        clickIn(button);
+        assert.equal(scroller.scrollTop, 0);
+        assert.equal(doc.activeElement, doc.querySelector("#fi-card textarea"));
+        scroller.scrollTop = 1500;
+        clickIn(button);
+        assert.equal(scroller.scrollTop, 1500);
+    });
+});
+
+// ============================================================================
+// 已有筆記的標示
+// ============================================================================
+
+test("已有筆記的 ✎：顏色不被 .fi-root button 蓋掉，並有不只靠顏色的圓點", () => {
+    // jsdom 不解析 var()，以固定顏色代入
+    const css = STYLESHEET.replaceAll("var(--fi-accent-text)", "rgb(1, 2, 3)");
+    const { window } = new JSDOM(`<style>${css}</style><div class="fi-root"><button class="fi-icon-btn" id="off">✎</button><button class="fi-icon-btn fi-icon-btn--on" id="on">✎</button></div>`);
+    const color = (id: string): string => window.getComputedStyle(window.document.getElementById(id) as HTMLElement).color;
+    assert.equal(color("on"), "rgb(1, 2, 3)");
+    assert.notEqual(color("off"), "rgb(1, 2, 3)");
+    assert.match(css, /\.fi-icon-btn--on::after\s*\{[^}]*border-radius: 50%/);
+    window.close();
 });
 
 // ============================================================================
@@ -210,6 +350,26 @@ describe("PopupMirror.detach", () => {
         await flush(90);
         assert.equal(doc.querySelector("#fi-card [data-role='name']")?.textContent, "台積電", "no longer mirrored");
         assert.match(doc.querySelector("#fi-card [data-role='status']")?.textContent ?? "", /已停止同步/);
+    });
+
+    test("detach 後筆記欄改為唯讀（保留內容）並說明已停止同步；重新接手後恢復", () => {
+        const card = pageCard();
+        card.insertAdjacentHTML("beforeend", '<textarea data-role="note" data-code="2330"></textarea><div data-role="note-status">已儲存</div>');
+        const source = card.querySelector("textarea");
+        assert.ok(source);
+        source.value = "我的筆記";
+        const mirror = makeMirror(() => card);
+        mirror.open();
+        const area = (): HTMLTextAreaElement | null => popupDoc().querySelector<HTMLTextAreaElement>("#fi-card textarea");
+        const noteStatus = (): string => popupDoc().querySelector("#fi-card [data-role='note-status']")?.textContent ?? "";
+        assert.equal(area()?.readOnly, false);
+        mirror.detach();
+        assert.equal(area()?.readOnly, true);
+        assert.equal(area()?.value, "我的筆記");
+        assert.match(noteStatus(), /已停止同步/);
+        makeMirror(() => card).open();
+        assert.equal(area()?.readOnly, false);
+        assert.equal(noteStatus(), "已儲存");
     });
 
     test("detach 取消尚未執行的防抖同步", async () => {

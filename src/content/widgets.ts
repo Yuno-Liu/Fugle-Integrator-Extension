@@ -134,3 +134,56 @@ export class Clock {
         this.timer = setTimeout(this.tick, 1000 - (Date.now() % 1000) + 5);
     };
 }
+
+// ============================================================================
+// 📢 頁面提示條
+// ============================================================================
+
+export const NOTICE_ID = "fi-notice";
+
+export interface NoticeOptions {
+    /** 按鈕；沒有設定時提示會在 timeoutMs 後自動消失 */
+    action?: { label: string; run: () => void };
+    timeoutMs?: number;
+    /** 尚未儲存的文字，附在提示中讓使用者複製 */
+    unsaved?: string;
+    doc?: Document;
+}
+
+/**
+ * 顯示在畫面下方、不依附資訊卡的提示（資訊卡可能是關閉的）。
+ * 同一時間只有一則，新的取代舊的。
+ */
+export function showNotice(text: string, { action, timeoutMs = 6000, unsaved, doc = document }: NoticeOptions = {}): HTMLElement {
+    doc.getElementById(NOTICE_ID)?.remove();
+    const bar = doc.createElement("div");
+    bar.id = NOTICE_ID;
+    bar.className = "fi-root";
+    bar.setAttribute("role", "alert");
+    const message = doc.createElement("span");
+    message.textContent = text;
+    bar.appendChild(message);
+    if (action) {
+        const button = doc.createElement("button");
+        button.type = "button";
+        button.className = "fi-btn fi-btn--primary";
+        button.textContent = action.label;
+        button.addEventListener("click", () => action.run());
+        bar.appendChild(button);
+    } else {
+        setTimeout(() => bar.remove(), timeoutMs);
+    }
+    if (unsaved) {
+        const label = doc.createElement("label");
+        label.className = "fi-notice__unsaved";
+        label.textContent = "尚未儲存的筆記，請先複製：";
+        const area = doc.createElement("textarea");
+        area.readOnly = true;
+        area.rows = 3;
+        area.value = unsaved;
+        label.appendChild(area);
+        bar.appendChild(label);
+    }
+    doc.body.appendChild(bar);
+    return bar;
+}

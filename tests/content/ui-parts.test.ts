@@ -19,7 +19,7 @@ import type { CardPosition, RelatedStock, SearchResults, UiSettings } from "../.
 const TSMC: StockContext = { stockId: "2330", name: "台積電", market: "上市" };
 
 function baseSettings(patch: Partial<UiSettings> = {}): UiSettings {
-    return { position: "right", visible: true, collapsed: false, sections: {}, theme: "auto", shortcut: "Alt+Q", hiddenLinks: [], ...patch };
+    return { position: "right", visible: true, collapsed: false, sections: {}, theme: "auto", shortcut: "Alt+Q", hiddenLinks: [], sectionOrder: [], hiddenSections: [], autoRefresh: true, ...patch };
 }
 
 // ============================================================================

@@ -132,6 +132,8 @@ export interface MajorPeriod {
 /** 主力買賣：五個區間（缺資料者為 null） */
 export interface MajorSummary {
     periods: Array<MajorPeriod | null>;
+    /** 載入失敗的區間天數（用來區分「載入失敗」與「來源沒有資料」） */
+    failedDays: number[];
 }
 
 /**
@@ -189,10 +191,169 @@ export interface MarketSnapshot {
     trustHoldPct: number | null;
     /** 外資持股比（%） */
     foreignHoldPct: number | null;
+    /** 持股比清單的資料日期（YYYY/MM/DD） */
+    holdDate: string | null;
+    /** 是否為 ETF / ETN / REITs（玉山代碼前綴 AP）；這類標的沒有法人連續買賣超排行 */
+    isFund: boolean;
     /** 載入失敗的清單數量 */
     failed: number;
     /** 載入失敗的清單 id（用來區分「載入失敗」與「不在排行中」） */
     unavailable: string[];
+}
+
+// ============================================================================
+// 📈 營收、股利、信用交易、估值（FinMind）
+// ============================================================================
+
+/** 單月營收（依營收月份遞增排序） */
+export interface RevenueMonth {
+    /** 營收所屬月份 "YYYY-MM"（不是公布月份） */
+    month: string;
+    /** 營收（元） */
+    revenue: number;
+    /** 月增率（%） */
+    mom: number | null;
+    /** 年增率（%） */
+    yoy: number | null;
+    /** 當年累計營收年增率（%）；缺任一月份時為 null */
+    ytdYoy: number | null;
+}
+
+/** 一次股利分派（依除息 / 除權日新到舊；未公告日期者排最前） */
+export interface DividendItem {
+    /** 股利所屬期間，原始文字正規化後的顯示字串，例如 "2025"、"2026Q2" */
+    period: string;
+    /** 現金股利（元，盈餘 + 公積） */
+    cash: number;
+    /** 股票股利（元，盈餘 + 公積） */
+    stock: number;
+    /** 除息交易日 YYYY-MM-DD */
+    exDate: string | null;
+    /** 除權交易日 YYYY-MM-DD */
+    exRightDate: string | null;
+    /** 現金股利發放日 YYYY-MM-DD */
+    payDate: string | null;
+}
+
+/** 單日融資融券（張；依日期遞增排序） */
+export interface MarginDay {
+    date: string;
+    marginBalance: number;
+    marginChange: number;
+    /** 融資使用率（%）；無限額資料時為 null */
+    marginUsage: number | null;
+    shortBalance: number;
+    shortChange: number;
+    /** 券資比（%） = 融券餘額 / 融資餘額 */
+    shortRatio: number | null;
+}
+
+/** 某項估值指標在歷史區間中的位置 */
+export interface ValuationRange {
+    current: number;
+    min: number;
+    median: number;
+    max: number;
+    /** 目前值的百分位（0～100） */
+    percentile: number;
+    /** 有效樣本數（交易日） */
+    samples: number;
+}
+
+/** 近 5 年估值區間（虧損期等無效值已排除；無有效資料者為 null） */
+export interface ValuationHistory {
+    from: string;
+    to: string;
+    pe: ValuationRange | null;
+    pb: ValuationRange | null;
+    dividendYield: ValuationRange | null;
+}
+
+/** 單季財報（依季別遞增排序；金融業等沒有的科目為 null） */
+export interface QuarterItem {
+    /** 例如 "2026Q3" */
+    quarter: string;
+    /** 營收（元） */
+    revenue: number | null;
+    grossMargin: number | null;
+    operatingMargin: number | null;
+    eps: number | null;
+}
+
+// ============================================================================
+// 🏛️ 選用功能（需使用者在設定頁授權）
+// ============================================================================
+
+/** 處置資訊 */
+export interface DisposalInfo {
+    /** YYYY-MM-DD */
+    start: string;
+    end: string;
+    reason: string;
+    measure: string;
+}
+
+/** 注意 / 處置狀態 */
+export interface AlertSummary {
+    /** 目前生效中或即將開始的處置 */
+    disposal: DisposalInfo | null;
+    /** 最近一個交易日被列為注意股票；date 為公告日 */
+    attention: { date: string; reason: string } | null;
+    /** 任一處置來源載入失敗：沒有查到處置時，必須另外標示「處置狀態無法確認」 */
+    disposalFailed: boolean;
+    /** 載入失敗的來源數；大於 0 且無結果時必須顯示「無法確認」，不可當成沒有 */
+    failed: number;
+}
+
+/** 某一週的集保股權分散彙整 */
+export interface HoldersWeek {
+    /** YYYY-MM-DD */
+    date: string;
+    /** 股東人數 */
+    holders: number;
+    /** 千張以上大戶：人數與持股比（%） */
+    over1000Count: number;
+    over1000Pct: number;
+    /** 400 張以上持股比（%，含千張以上） */
+    over400Pct: number;
+    /** 散戶（50 張以下）持股比（%） */
+    retailPct: number;
+}
+
+/** 股權分散（依日期遞增；歷史由本機逐週累積） */
+export interface HoldersSummary {
+    weeks: HoldersWeek[];
+}
+
+/** 公司重大訊息 */
+export interface Announcement {
+    /** YYYY-MM-DD */
+    date: string;
+    /** HH:MM */
+    time: string;
+    subject: string;
+    detail: string;
+}
+
+/** 多檔比較的一欄 */
+export interface CompareItem {
+    code: string;
+    name: string;
+    capital: number;
+    market: MarketSnapshot;
+}
+
+/** 股票資料庫狀態 */
+export interface StockDbStatus {
+    /** 資料產生時間（ISO 字串）；舊版檔案沒有此欄位時為 null */
+    generatedAt: string | null;
+    /** 產業 / 概念 / 集團分類最近一次完整更新的時間；檔案沒有記錄時為 null */
+    categoriesAt: string | null;
+    /** 從 GitHub 下載的時間（epoch ms）；使用內建版本時為 null */
+    fetchedAt: number | null;
+    source: "bundled" | "remote";
+    stocks: number;
+    categories: number;
 }
 
 // ============================================================================
@@ -220,7 +381,19 @@ export interface StockCategoryDb {
     分類名稱: string;
 }
 
+/** ETF / ETN / REITs（只供搜尋） */
+export interface FundDb {
+    代碼: string;
+    名稱: string;
+}
+
 export interface StockDatabase {
+    /** 資料產生時間（ISO 字串）；v2.2.0 起由更新腳本寫入 */
+    generatedAt?: string;
+    /** 產業 / 概念 / 集團分類最近一次完整更新的時間；每週更新只更新個股清單，不會改變這個時間 */
+    categoriesAt?: string;
+    /** v2.2.0 起提供；舊版會忽略此欄位 */
+    funds?: FundDb[];
     basicInfo: StockBasicInfoDb[];
     categories: StockCategoryDb[];
 }
@@ -229,8 +402,10 @@ export interface StockDatabase {
 export interface RelatedStock {
     code: string;
     name: string;
-    /** 股本（億元），用於排序 */
+    /** 股本（億元），用於排序；ETF 等沒有股本者為 0（顯示時略過） */
     capital: number;
+    /** 是否為 ETF / ETN / REITs */
+    isFund?: boolean;
 }
 
 /** 某一分類與其成員（已排除目前個股） */
@@ -274,4 +449,10 @@ export interface UiSettings {
     shortcut: string;
     /** 工具列中要隱藏的外部連結 id */
     hiddenLinks: string[];
+    /** 區塊顯示順序（區塊 id）；未列出的區塊依預設順序接在相鄰區塊之後 */
+    sectionOrder: string[];
+    /** 完全隱藏（也不載入資料）的區塊 id */
+    hiddenSections: string[];
+    /** 分頁恢復可見或跨日時，自動更新已過期的資料 */
+    autoRefresh: boolean;
 }

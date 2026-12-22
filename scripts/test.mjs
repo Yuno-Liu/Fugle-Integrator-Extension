@@ -17,7 +17,9 @@ import { fileURLToPath } from "node:url";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const testsDir = join(root, "tests");
-const outdir = join(root, ".test-dist");
+// 設定 FI_TEST_OUT 可使用不同的輸出資料夾，讓多組測試同時執行（例如 FI_TEST_OUT=content node scripts/test.mjs content/）
+const outName = (process.env.FI_TEST_OUT ?? "").replace(/[^\w-]/g, "") || "default";
+const outdir = join(root, ".test-dist", outName);
 
 const argv = process.argv.slice(2);
 const separator = argv.indexOf("--");

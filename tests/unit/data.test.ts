@@ -9,14 +9,15 @@ import {
     DEFAULT_SETTINGS,
     collectLegacySettings,
     defaultSettings,
-    normalizeHiddenLinks,
+    normalizeIdList,
     normalizePosition,
     normalizeSections,
     normalizeTheme,
+    orderSections,
     settingsFromStorage,
 } from "../../src/shared/settings";
 import { DATASET_NAMES, parseRequest } from "../../src/shared/messages";
-import { LOCAL_KEYS, SYNC_KEYS } from "../../src/shared/constants";
+import { LIMITS, LOCAL_KEYS, SYNC_KEYS } from "../../src/shared/constants";
 import type { CategoryType, StockDatabase } from "../../src/shared/types";
 
 // ============================================================================
@@ -362,6 +363,45 @@ describe("StockIndex.search 真實資料庫子集", () => {
     });
 });
 
+describe("StockIndex 基金（ETF / ETN / REITs）與 lookup", () => {
+    const withFunds: StockDatabase = {
+        ...db([["2330", "台積電", 2593], ["0051", "同代碼個股", 3], ["2884", "玉山金", 0]], [["2330", "產業", "IC製造"], ["0050", "概念", "不應採用"]]),
+        funds: [{ 代碼: "0050", 名稱: "元大台灣50" }, { 代碼: "0051", 名稱: "同代碼基金" }, { 代碼: " 00981A ", 名稱: "主動統一台股增長" }, { 代碼: "00999", 名稱: "" }],
+    };
+    const index = new StockIndex(withFunds);
+
+    test("可用代碼或名稱搜尋，股本為 0 並標示 isFund", () => {
+        const fund = { code: "0050", name: "元大台灣50", capital: 0, isFund: true };
+        assert.deepEqual(index.search("0050", 5, 5).stocks, [fund]);
+        assert.deepEqual(index.search("元大臺灣５０", 5, 5).stocks, [fund]);
+        assert.deepEqual(codes(index.search("00981a", 5, 5).stocks), ["00981A"]);
+        assert.deepEqual(index.getStock("0050"), fund);
+    });
+
+    test("代碼與個股重複時以個股為準；個股不帶 isFund；沒有名稱的項目略過", () => {
+        assert.deepEqual(index.getStock("0051"), { code: "0051", name: "同代碼個股", capital: 3 });
+        assert.equal(index.getStock("00999"), null);
+    });
+
+    test("個股數不含基金", () => {
+        assert.equal(index.stockCount, 3);
+        assert.equal(index.search("0", 50, 5).stocks.length, 4, "2330、0050、0051、00981A");
+    });
+
+    test("lookup 保留輸入順序、包含基金、略過未知代碼", () => {
+        assert.deepEqual(codes(index.lookup(["0050", "9999", "2330", "0050"])), ["0050", "2330", "0050"]);
+        assert.deepEqual(index.lookup([]), []);
+    });
+
+    test("funds 缺少或格式錯誤時略過，不影響個股", () => {
+        for (const funds of [undefined, null, {}, [null, 1, {}]]) {
+            const broken = new StockIndex({ ...withFunds, funds } as unknown as StockDatabase);
+            assert.equal(broken.stockCount, 3);
+            assert.equal(broken.getStock("0050"), null);
+        }
+    });
+});
+
 describe("StockIndex.search 分類", () => {
     const index = new StockIndex(SUBSET);
 
@@ -437,15 +477,27 @@ describe("settings 正規化", () => {
         for (const v of [null, undefined, "basic", 1]) assert.deepEqual(normalizeSections(v), {});
     });
 
-    test("normalizeHiddenLinks 過濾非法 id 並去重", () => {
-        assert.deepEqual(normalizeHiddenLinks(["goodinfo", "wantgoo", "goodinfo", "Bad", 3, null, "a-b-1"]), ["goodinfo", "wantgoo", "a-b-1"]);
-        for (const v of [null, "goodinfo", { 0: "goodinfo" }]) assert.deepEqual(normalizeHiddenLinks(v), []);
+    test("normalizeIdList 過濾非法 id 並去重", () => {
+        assert.deepEqual(normalizeIdList(["goodinfo", "wantgoo", "goodinfo", "Bad", 3, null, "a-b-1"]), ["goodinfo", "wantgoo", "a-b-1"]);
+        for (const v of [null, "goodinfo", { 0: "goodinfo" }]) assert.deepEqual(normalizeIdList(v), []);
     });
+});
+
+describe("orderSections", () => {
+    const all = ["basic", "major", "etf", "capacity"];
+    const cases: Array<[label: string, saved: string[], expected: string[]]> = [
+        ["沒有設定 → 預設順序", [], all],
+        ["完整設定 → 依設定", ["etf", "capacity", "basic", "major"], ["etf", "capacity", "basic", "major"]],
+        ["新增的區塊接在預設順序的前一個之後", ["etf", "basic", "capacity"], ["etf", "basic", "major", "capacity"]],
+        ["預設排第一的新區塊放在最前面", ["etf", "major", "capacity"], ["basic", "etf", "major", "capacity"]],
+        ["未知與重複的 id 略過", ["old", "etf", "etf", "basic", "major", "capacity"], ["etf", "basic", "major", "capacity"]],
+    ];
+    for (const [label, saved, expected] of cases) test(label, () => assert.deepEqual(orderSections(all, saved), expected));
 });
 
 describe("defaultSettings", () => {
     test("內容等於 DEFAULT_SETTINGS", () => {
-        assert.deepEqual(defaultSettings(), { position: "right", visible: true, collapsed: false, sections: {}, theme: "auto", shortcut: "Alt+Q", hiddenLinks: [] });
+        assert.deepEqual(defaultSettings(), { position: "right", visible: true, collapsed: false, sections: {}, theme: "auto", shortcut: "Alt+Q", hiddenLinks: [], sectionOrder: [], hiddenSections: [], autoRefresh: true });
         assert.deepEqual(defaultSettings(), { ...DEFAULT_SETTINGS });
     });
 
@@ -453,8 +505,11 @@ describe("defaultSettings", () => {
         const a = defaultSettings();
         a.sections.basic = false;
         a.hiddenLinks.push("goodinfo");
+        a.sectionOrder.push("basic");
+        a.hiddenSections.push("etf");
         a.position = "left";
         const b = defaultSettings();
+        assert.deepEqual([b.sectionOrder, b.hiddenSections], [[], []]);
         assert.notEqual(a, b);
         assert.notEqual(a.sections, b.sections);
         assert.notEqual(a.hiddenLinks, b.hiddenLinks);
@@ -485,6 +540,9 @@ describe("settingsFromStorage", () => {
             [LOCAL_KEYS.sections]: { basic: false, "BAD KEY": true },
             [LOCAL_KEYS.theme]: "dark",
             [LOCAL_KEYS.hiddenLinks]: ["goodinfo", "goodinfo"],
+            [LOCAL_KEYS.sectionOrder]: ["etf", "basic", "etf", "BAD"],
+            [LOCAL_KEYS.hiddenSections]: "etf",
+            [LOCAL_KEYS.autoRefresh]: false,
         };
         assert.deepEqual(settingsFromStorage(local, { [KEY]: "Ctrl+K" }, KEY), {
             position: "left",
@@ -494,6 +552,9 @@ describe("settingsFromStorage", () => {
             theme: "dark",
             shortcut: "Ctrl+K",
             hiddenLinks: ["goodinfo"],
+            sectionOrder: ["etf", "basic"],
+            hiddenSections: [],
+            autoRefresh: false,
         });
     });
 
@@ -666,8 +727,20 @@ describe("parseRequest 合法訊息", () => {
         assert.ok(parseRequest({ type: "search", query: "x".repeat(100) }));
     });
 
-    test("無參數訊息：clearCache / openOptions / ping，且多餘欄位被丟棄", () => {
-        for (const type of ["clearCache", "openOptions", "ping"] as const) {
+    test("dataset：freshAfter 只接受有限數值", () => {
+        const base = { type: "dataset", name: "market", stockId: "2330", force: true };
+        assert.deepEqual(parseRequest({ ...base, freshAfter: 1_797_000_000_000 }), { ...base, freshAfter: 1_797_000_000_000 });
+        for (const freshAfter of ["1", null, Number.NaN, Infinity]) assert.deepEqual(parseRequest({ ...base, freshAfter }), base);
+    });
+
+    test("stocks / compare：代碼清單；compare 去除重複", () => {
+        assert.deepEqual(parseRequest({ type: "stocks", codes: [] }), { type: "stocks", codes: [] });
+        assert.deepEqual(parseRequest({ type: "stocks", codes: ["2330", "00981A"] }), { type: "stocks", codes: ["2330", "00981A"] });
+        assert.deepEqual(parseRequest({ type: "compare", codes: ["2330", "2317", "2330"] }), { type: "compare", codes: ["2330", "2317"] });
+    });
+
+    test("無參數訊息：多餘欄位被丟棄", () => {
+        for (const type of ["clearCache", "openOptions", "ping", "dbStatus", "refreshDb"] as const) {
             assert.deepEqual(parseRequest({ type, url: "https://evil.example", extra: 1 }), { type });
         }
     });
@@ -707,6 +780,11 @@ describe("parseRequest 不合法訊息回傳 null", () => {
         ["category：名稱超過 100 字", { type: "category", categoryType: "產業", name: "x".repeat(101) }],
         ["category：名稱非字串", { type: "category", categoryType: "產業", name: ["IC製造"] }],
         ["search：查詢超過 100 字", { type: "search", query: "x".repeat(101) }],
+        ["stocks：非陣列", { type: "stocks", codes: "2330" }],
+        ["stocks：含不合法代碼", { type: "stocks", codes: ["2330", "../x"] }],
+        ["stocks：超過上限", { type: "stocks", codes: Array(LIMITS.watchlist + 1).fill("2330") }],
+        ["compare：空清單", { type: "compare", codes: [] }],
+        ["compare：超過上限", { type: "compare", codes: Array(LIMITS.compare + 1).fill("2330") }],
         ["search：查詢非字串", { type: "search", query: 2330 }],
     ];
     for (const [label, value] of cases) {

@@ -28,6 +28,9 @@ export function indexMarketList(json: unknown, keyField: "V1" | "V2"): MarketInd
 /** 玉山全市場清單中的股票識別格式 */
 export const marketSymbol = (stockId: string): string => `AS${stockId}`;
 
+/** ETF / ETN / REITs 的識別格式；只出現在持股比清單，且與股票代碼不重疊 */
+export const fundSymbol = (stockId: string): string => `AP${stockId}`;
+
 /**
  * 解析連續買賣超資料列。
  * V10 為目前連續天數（買正賣負），V11 為前一日連續天數；兩者異號即為轉向。
@@ -54,17 +57,22 @@ export function parseContinuous(row: EsunRow | undefined): ContinuousItem | null
  * @param indexes 每個清單的索引；載入失敗者為 undefined
  */
 export function buildMarketSnapshot(stockId: string, indexes: Record<MarketListId, MarketIndex | undefined>): MarketSnapshot {
-    const symbol = marketSymbol(stockId);
-    const row = (id: MarketListId): EsunRow | undefined => indexes[id]?.get(symbol);
+    const ids = Object.keys(indexes) as MarketListId[];
+    const row = (id: MarketListId): EsunRow | undefined => indexes[id]?.get(marketSymbol(stockId)) ?? indexes[id]?.get(fundSymbol(stockId));
     const metric = (id: MarketListId): MetricValue => {
         const r = row(id);
         return { value: toNumber(r?.V2), date: r?.V3?.trim() || null };
     };
-    const unavailable = (Object.keys(indexes) as MarketListId[]).filter((id) => indexes[id] === undefined);
+    const unavailable = ids.filter((id) => indexes[id] === undefined);
 
     // 同一法人只會在買或賣其中一份清單出現；兩份都有時以天數較新的方向（買）為準
     const trust = parseContinuous(row("trustBuy")) ?? parseContinuous(row("trustSell"));
     const foreign = parseContinuous(row("foreignBuy")) ?? parseContinuous(row("foreignSell"));
+
+    const trustHold = row("trustHold");
+    const foreignHold = row("foreignHold");
+    // 兩份清單更新進度不同時，以較舊的日期標示，避免把舊資料說成新的
+    const holdDates = [trustHold?.V1?.trim(), foreignHold?.V1?.trim()].filter((d): d is string => !!d).sort();
 
     return {
         nav: metric("nav"),
@@ -77,8 +85,10 @@ export function buildMarketSnapshot(stockId: string, indexes: Record<MarketListI
         roa: metric("roa"),
         trust,
         foreign,
-        trustHoldPct: toNumber(row("trustHold")?.V8),
-        foreignHoldPct: toNumber(row("foreignHold")?.V8),
+        trustHoldPct: toNumber(trustHold?.V8),
+        foreignHoldPct: toNumber(foreignHold?.V8),
+        holdDate: holdDates[0] ?? null,
+        isFund: ids.some((id) => indexes[id]?.has(fundSymbol(stockId)) === true),
         failed: unavailable.length,
         unavailable,
     };

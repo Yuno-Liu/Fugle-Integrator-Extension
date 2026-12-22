@@ -33,6 +33,8 @@ function makeMirror(card: () => HTMLElement | null, onAction: (target: HTMLEleme
         getTitle: () => "台積電（2330）· 富果整合器",
         getTheme: () => "dark",
         onAction: (target) => onAction(target),
+        onEdit: () => undefined,
+        onUnload: () => undefined,
     });
 }
 

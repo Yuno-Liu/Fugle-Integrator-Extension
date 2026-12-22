@@ -29,7 +29,7 @@ export const QUICK_ATTEMPT_TIMEOUT_MS = 8_000;
  * 唯讀請求：遇到暫時性訊息錯誤（例如 Service Worker 冷啟動、訊息遺失）自動重試。
  * 來源 API 的錯誤（ApiError）與擴充功能失效（ExtensionContextError）不重試。
  */
-export async function query<T extends "dataset" | "related" | "category" | "search">(req: Extract<Request, { type: T }>, retries = 2): Promise<ResponseMap[T]> {
+export async function query<T extends "dataset" | "related" | "category" | "search" | "stocks" | "compare" | "dbStatus">(req: Extract<Request, { type: T }>, retries = 2): Promise<ResponseMap[T]> {
     for (let attempt = 0; ; attempt++) {
         const last = attempt >= retries;
         try {
@@ -47,8 +47,11 @@ export interface DatasetResponse<K extends DatasetName> {
     meta: Meta;
 }
 
-/** 取得指定資料集 */
-export async function fetchDataset<K extends DatasetName>(name: K, stockId: string, force = false): Promise<DatasetResponse<K>> {
-    const res = await query({ type: "dataset", name, stockId, force });
+/**
+ * 取得指定資料集。
+ * @param freshAfter 搭配 force：在此時間（epoch ms）之後取得的快取視為最新，只重抓其餘部分
+ */
+export async function fetchDataset<K extends DatasetName>(name: K, stockId: string, force = false, freshAfter?: number): Promise<DatasetResponse<K>> {
+    const res = await query({ type: "dataset", name, stockId, force, ...(freshAfter !== undefined ? { freshAfter } : {}) });
     return res as DatasetResponse<K>;
 }

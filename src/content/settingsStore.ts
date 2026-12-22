@@ -22,6 +22,9 @@ const LOCAL_KEY_OF: Partial<Record<keyof UiSettings, string>> = {
     sections: LOCAL_KEYS.sections,
     theme: LOCAL_KEYS.theme,
     hiddenLinks: LOCAL_KEYS.hiddenLinks,
+    sectionOrder: LOCAL_KEYS.sectionOrder,
+    hiddenSections: LOCAL_KEYS.hiddenSections,
+    autoRefresh: LOCAL_KEYS.autoRefresh,
 };
 
 /**

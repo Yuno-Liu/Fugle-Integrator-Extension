@@ -1,5 +1,5 @@
 /**
- * chrome.* API 測試替身（storage、runtime 訊息）。
+ * chrome.* API 測試替身（storage、runtime 訊息、選用權限、工具列圖示）。
  * 安裝到 globalThis.chrome，回傳控制介面。
  */
 
@@ -12,6 +12,8 @@ export interface FakeChromeOptions {
     sync?: Record<string, unknown>;
     id?: string;
     version?: string;
+    /** 已授權的選用網站權限（origin pattern） */
+    granted?: string[];
 }
 
 export interface FakeChromeControl {
@@ -29,6 +31,17 @@ export interface FakeChromeControl {
     /** 觸發 chrome.runtime.onInstalled / onStartup 監聽器 */
     fireInstalled(): void;
     fireStartup(): void;
+    /** 目前已授權的選用網站權限；直接修改不會觸發事件（請用 grant / revoke） */
+    granted: Set<string>;
+    /** chrome.permissions.request / remove 收到的來源 */
+    permissionCalls: Array<{ type: "request" | "remove"; origins: string[] }>;
+    /** 設定使用者對下一次之後授權提示的回應；Error 代表 API 拒絕 */
+    answerPermission(answer: boolean | Error): void;
+    /** 模擬使用者在瀏覽器介面變更權限（會觸發 onAdded / onRemoved） */
+    grant(...origins: string[]): void;
+    revoke(...origins: string[]): void;
+    /** 點擊工具列圖示 */
+    clickAction(): void;
     uninstall(): void;
 }
 
@@ -131,8 +144,39 @@ export function installFakeChrome(options: FakeChromeOptions = {}): FakeChromeCo
         onStartup: { addListener: (l: Listener) => startupListeners.add(l) },
     };
 
+    const granted = new Set(options.granted ?? []);
+    const permissionCalls: FakeChromeControl["permissionCalls"] = [];
+    const addedListeners = new Set<Listener>();
+    const removedListeners = new Set<Listener>();
+    const actionListeners = new Set<Listener>();
+    let permissionAnswer: boolean | Error = true;
+    // Chrome 只在權限實際有變化時觸發事件
+    const changePermissions = (origins: string[], add: boolean): void => {
+        const changed = origins.filter((o) => granted.has(o) !== add);
+        for (const o of changed) add ? granted.add(o) : granted.delete(o);
+        if (changed.length) (add ? addedListeners : removedListeners).forEach((l) => l({ origins: changed }));
+    };
+    const permissions = {
+        contains: async ({ origins = [] }: { origins?: string[] }) => origins.every((o) => granted.has(o)),
+        request: async ({ origins = [] }: { origins?: string[] }) => {
+            permissionCalls.push({ type: "request", origins });
+            if (permissionAnswer instanceof Error) throw permissionAnswer;
+            if (permissionAnswer) changePermissions(origins, true);
+            return permissionAnswer;
+        },
+        remove: async ({ origins = [] }: { origins?: string[] }) => {
+            permissionCalls.push({ type: "remove", origins });
+            changePermissions(origins, false);
+            return true;
+        },
+        onAdded: { addListener: (l: Listener) => addedListeners.add(l) },
+        onRemoved: { addListener: (l: Listener) => removedListeners.add(l) },
+    };
+
     const fake = {
         runtime,
+        permissions,
+        action: { onClicked: { addListener: (l: Listener) => actionListeners.add(l) } },
         storage: {
             local: createArea("local", local, fire),
             sync: createArea("sync", sync, fire),
@@ -177,6 +221,14 @@ export function installFakeChrome(options: FakeChromeOptions = {}): FakeChromeCo
             }),
         fireInstalled: () => installedListeners.forEach((l) => l({ reason: "install" })),
         fireStartup: () => startupListeners.forEach((l) => l()),
+        granted,
+        permissionCalls,
+        answerPermission: (answer) => {
+            permissionAnswer = answer;
+        },
+        grant: (...origins) => changePermissions(origins, true),
+        revoke: (...origins) => changePermissions(origins, false),
+        clickAction: () => actionListeners.forEach((l) => l({ id: 1 })),
         uninstall: () => {
             (globalThis as any).chrome = previous;
         },

@@ -483,6 +483,12 @@ describe("fetchDataset", () => {
         assert.deepEqual(res, { data: { ...data, echo: "basic" }, meta: META });
     });
 
+    test("有 freshAfter 時一併送出（重試沿用已取得的部分）", async () => {
+        fake.setHandler(() => ({ ok: true, data: { data: [], meta: META } }));
+        await fetchDataset("capacity", "2330", true, 1234);
+        assert.deepEqual(fake.sent, [{ type: "dataset", name: "capacity", stockId: "2330", force: true, freshAfter: 1234 }]);
+    });
+
     test("force 預設為 false", async () => {
         fake.setHandler(() => ({ ok: true, data: { data: ["半導體"], meta: META } }));
         const res = await fetchDataset("industry", "2303");

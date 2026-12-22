@@ -16,6 +16,8 @@ import { setupFuglePage } from "../helpers/dom";
 import type { DomEnv } from "../helpers/dom";
 import { hasDarkMarker, isDarkBackground, isFugleDark } from "../../src/content/page";
 import { FUGLE } from "../../src/shared/constants";
+import { dividendContent, holdersContent } from "../../src/ui/components";
+import { STYLESHEET } from "../../src/ui/styles";
 
 // ============================================================================
 // 解析 fixture
@@ -248,4 +250,31 @@ describe("isFugleDark = hasDarkMarker || isDarkBackground", () => {
             assert.equal(hasDarkMarker(document), true);
             assert.equal(isFugleDark(document), true);
         }));
+});
+
+// ============================================================================
+// 富果全站的表格樣式不可影響本擴充功能的表格
+// ============================================================================
+
+describe("富果的 table td { width: 1% }", () => {
+    const week = { date: "2026-12-18", over1000Pct: 60, over1000Count: 100, over400Pct: 65, retailPct: 20, holders: 1000 };
+    const next = { period: "2026Q3", cash: 5, stock: 0, exDate: "2026-12-30", exRightDate: null, payDate: null };
+    const tables = `${holdersContent({ weeks: [week] })}${dividendContent([next], new Date("2026-12-23T04:00:00Z"))}<table class="fi-compare__table"><tbody><tr><th>項目</th><td>1</td></tr></tbody></table>`;
+
+    test("欄寬回到自動；長條欄維持 26%；即將除權息的列有底色", () => {
+        const css = `<style>table th, table td { width: 1%; }</style><style>${STYLESHEET}</style>`;
+        const dom = new JSDOM(`<!doctype html><html data-fi-theme="light"><head>${css}</head><body><table id="host"><tr><td></td></tr></table><div class="fi-root">${tables}</div></body></html>`);
+        try {
+            const { document } = dom.window;
+            const style = (el: Element | null): CSSStyleDeclaration => dom.window.getComputedStyle(el as Element);
+            assert.equal(style(document.querySelector("#host td")).width, "1%", "對照組：富果自己的表格");
+            const cells = [...document.querySelectorAll(".fi-root th, .fi-root td")];
+            assert.ok(cells.length > 20);
+            for (const cell of cells) assert.equal(style(cell).width, cell.matches(".fi-mini-cell") ? "26%" : "auto", cell.outerHTML);
+            const background = (el: Element | null): string => style(el).backgroundColor;
+            assert.notEqual(background(document.querySelector(".fi-table__mark td")), background(document.querySelector(".fi-table tbody tr:not(.fi-table__mark) td")));
+        } finally {
+            dom.window.close();
+        }
+    });
 });

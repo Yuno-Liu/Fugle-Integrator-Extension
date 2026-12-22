@@ -1,0 +1,78 @@
+/* 📋 資訊卡外框：筆記、標籤、更多動作、提示條、連結選單 */
+
+/* 選用功能載入前先不顯示，未授權時才不會一閃而過 */
+.fi-section[data-probing] { display: none; }
+/* 嵌入時富果頁首固定在上方：跳到區塊或筆記時要留出它的高度 */
+.fi-section, .fi-memo { scroll-margin-top: var(--fi-scroll-margin, 0px); }
+
+.fi-card__star { flex: none; margin-left: -6px; font-size: 16px; }
+.fi-card__star[aria-pressed="true"] { color: var(--fi-accent); }
+/* 已有筆記：顏色之外再加一個圓點（用邊框畫，高對比模式也看得到） */
+.fi-root .fi-icon-btn--on { position: relative; color: var(--fi-accent-text); }
+.fi-icon-btn--on::after { content: ""; position: absolute; top: 3px; right: 3px; border: 3px solid currentColor; border-radius: 50%; }
+.fi-icon-btn[aria-expanded="true"]:not([data-role="collapse"]) { background: var(--fi-surface-2); color: var(--fi-text); }
+
+.fi-card__badges { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+.fi-card__badges:empty { display: none; }
+.fi-card__more { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.fi-card__more[hidden] { display: none; }
+
+.fi-memo { padding: 8px 0; border-bottom: 1px solid var(--fi-border); }
+.fi-memo[hidden] { display: none; }
+.fi-memo__input {
+    display: block;
+    width: 100%;
+    min-height: 60px;
+    max-height: 40vh;
+    margin: 0;
+    padding: 6px 8px;
+    resize: vertical;
+    border: 1px solid var(--fi-border);
+    border-radius: 6px;
+    background: var(--fi-surface);
+    color: var(--fi-text);
+    font: inherit;
+}
+.fi-memo__input::placeholder { color: var(--fi-text-3); }
+.fi-memo__input:focus { border-color: var(--fi-primary); }
+.fi-memo__status { margin-top: 2px; font-size: 11px; color: var(--fi-text-3); }
+.fi-memo__status:empty { display: none; }
+
+#fi-link-menu {
+    position: fixed;
+    z-index: 9995;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    max-height: 60vh;
+    padding: 6px;
+    overflow-y: auto;
+    border: 1px solid var(--fi-border);
+    border-radius: 8px;
+    background: var(--fi-bg);
+    box-shadow: var(--fi-shadow);
+}
+#fi-link-menu .fi-btn { justify-content: space-between; border-color: transparent; background: transparent; }
+#fi-link-menu .fi-btn:hover { background: var(--fi-surface-2); }
+
+#fi-notice {
+    position: fixed;
+    left: 50%;
+    bottom: 24px;
+    z-index: 10001;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 8px 12px;
+    max-width: min(560px, calc(100vw - 32px));
+    padding: 10px 16px;
+    transform: translateX(-50%);
+    border: 1px solid var(--fi-warn-border);
+    border-radius: 10px;
+    background: var(--fi-bg);
+    box-shadow: var(--fi-shadow);
+    font-weight: 500;
+}
+.fi-notice__unsaved { flex-basis: 100%; margin: 0; font-size: 12px; color: var(--fi-text-2); }
+.fi-notice__unsaved textarea { display: block; width: 100%; margin-top: 4px; padding: 6px 8px; border: 1px solid var(--fi-border); border-radius: 6px; background: var(--fi-surface); color: var(--fi-text); font: inherit; }

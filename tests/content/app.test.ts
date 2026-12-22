@@ -4,7 +4,7 @@
  */
 import { afterEach, describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { fixture } from "../helpers/fixtures";
+import { buildDatasets } from "../helpers/datasets";
 import { installFakeChrome } from "../helpers/chrome";
 import type { FakeChromeControl } from "../helpers/chrome";
 import { flush, setStockOnPage, setupFuglePage, waitFor } from "../helpers/dom";
@@ -12,65 +12,19 @@ import type { DomEnv } from "../helpers/dom";
 import { App } from "../../src/content/app";
 import { CARD_ID } from "../../src/content/card";
 import { TOOLBAR_ID } from "../../src/content/toolbar";
-import { CLOCK_ID } from "../../src/content/widgets";
+import { CLOCK_ID, NOTICE_ID } from "../../src/content/widgets";
 import { SECTIONS } from "../../src/content/sections";
 import { STYLE_ELEMENT_ID } from "../../src/ui/styles";
-import { parseBasic, parseCapacity, parseEtfHoldings, parseNames, parseRatings, parseRelations } from "../../src/core/esun";
-import { summarizeMajor, toMajorPeriod } from "../../src/core/major";
-import { buildMarketSnapshot, indexMarketList } from "../../src/core/market";
-import type { MarketIndex } from "../../src/core/market";
 import { LOCAL_KEYS, SYNC_KEYS, UNMOUNT_GRACE_MS } from "../../src/shared/constants";
-import type { MarketListId } from "../../src/shared/constants";
 import { DATASET_NAMES } from "../../src/shared/messages";
-import type { DatasetMap, DatasetName } from "../../src/shared/messages";
+import type { DatasetName } from "../../src/shared/messages";
 import type { RelatedGroups } from "../../src/shared/types";
 
 // ============================================================================
 // 以真實 fixtures 組出 background 會回傳的資料集
 // ============================================================================
 
-function buildData(): DatasetMap {
-    const list = (name: string, key: "V1" | "V2"): MarketIndex => indexMarketList(fixture(name), key);
-    const indexes: Record<MarketListId, MarketIndex | undefined> = {
-        nav: list("market-nav.json", "V1"),
-        pb: list("market-pb.json", "V1"),
-        eps: list("market-eps.json", "V1"),
-        pe: list("market-pe.json", "V1"),
-        dividendYield: list("market-yield.json", "V1"),
-        grossMargin: list("market-margin.json", "V1"),
-        roe: list("market-roe.json", "V1"),
-        roa: list("market-roa.json", "V1"),
-        trustBuy: list("market-trustbuy.json", "V2"),
-        trustSell: list("market-trustsell.json", "V2"),
-        foreignBuy: list("market-foreignbuy.json", "V2"),
-        foreignSell: list("market-foreignsell.json", "V2"),
-        trustHold: list("market-trusthold.json", "V2"),
-        foreignHold: list("market-foreignhold.json", "V2"),
-    };
-    const raw1 = summarizeMajor(fixture("major1-2330.json"));
-    return {
-        basic: parseBasic(fixture("basic-2330.json")),
-        industry: parseNames(fixture("industry-2330.json")),
-        concept: parseNames(fixture("concept-2330.json")),
-        group: parseNames(fixture("group-2330.json")),
-        relations: {
-            suppliers: parseRelations(fixture("relation-suppliers-2330.json")),
-            customers: parseRelations(fixture("relation-customers-2330.json")),
-            rivals: [],
-            alliances: [],
-            investOuts: [],
-            investIns: [],
-            failed: 0,
-        },
-        ratings: parseRatings(fixture("ratings-2330.json")),
-        etf: parseEtfHoldings(fixture("etf-2330.synthetic.json")),
-        capacity: parseCapacity(fixture("capacity-2330.json")),
-        major: { periods: [raw1 ? toMajorPeriod(raw1, 1) : null, null, null, null, null] },
-        market: buildMarketSnapshot("2330", indexes),
-    };
-}
-
-const DATA = buildData();
+const DATA = buildDatasets();
 const RELATED: RelatedGroups = { 產業: [], 集團: [], 概念: [] };
 
 interface DatasetMessage {
@@ -79,6 +33,9 @@ interface DatasetMessage {
     stockId: string;
     force?: boolean;
 }
+
+/** 展開所有區塊：展開才載入的區塊也會一併請求 */
+const ALL_OPEN = { [LOCAL_KEYS.sections]: Object.fromEntries(SECTIONS.map((d) => [d.id, true])) };
 
 /** 模擬 background：資料集一律以 2330 的真實資料回應（2454 的名稱改掉以便辨識） */
 function backgroundHandler(message: { type: string; name?: DatasetName; stockId?: string }): unknown {
@@ -162,7 +119,7 @@ const allSettled = (doc: Document): boolean => {
 
 describe("App.start", () => {
     test("載入設定、注入樣式，第一次 tick 掛上工具列、資訊卡與時鐘並載入資料", async () => {
-        const { doc, fake, app } = setup();
+        const { doc, fake, app } = setup({ local: ALL_OPEN });
         await app.start();
 
         assert.ok(doc.getElementById(STYLE_ELEMENT_ID), "styles injected");
@@ -180,7 +137,7 @@ describe("App.start", () => {
         assert.equal(el.parentElement, doc.body, "default position is floating right");
         assert.ok(el.classList.contains("fi-card--right"));
 
-        await waitFor(() => allSettled(doc), 1500);
+        await waitFor(() => allSettled(doc), 3000);
         const requested = datasetMessages(fake);
         assert.deepEqual(requested.map((m) => m.name).sort(), [...DATASET_NAMES].sort());
         assert.ok(requested.every((m) => m.stockId === "2330" && m.force === false));
@@ -190,12 +147,12 @@ describe("App.start", () => {
         assert.ok(el.querySelectorAll(".fi-summary__item").length >= 5);
     });
 
-    test("儲存的設定生效：嵌入位置 → 卡片放在富果頁首、工具列按鈕同步", async () => {
+    test("儲存的設定生效：嵌入位置 → 卡片放在富果頁首之後、工具列按鈕同步", async () => {
         const { doc, app } = setup({ local: { [LOCAL_KEYS.position]: "default", [LOCAL_KEYS.collapsed]: true } });
         await app.start();
         const el = card(doc);
         assert.ok(el);
-        assert.equal(el.parentElement, doc.querySelector(".card-group-header"));
+        assert.equal(doc.querySelector(".card-group-header")?.nextElementSibling, el);
         assert.equal(el.querySelector<HTMLElement>("[data-role='body']")?.hidden, true);
         assert.equal(doc.querySelector(`#${TOOLBAR_ID} [data-position='default']`)?.getAttribute("aria-pressed"), "true");
     });
@@ -219,9 +176,9 @@ describe("App.start", () => {
 
 describe("App：SPA 切換股票", () => {
     test("頁面代碼變更 → 為新股票重新載入，畫面上只保留一份卡片與工具列", async () => {
-        const { doc, fake, app } = setup();
+        const { doc, fake, app } = setup({ local: ALL_OPEN });
         await app.start();
-        await waitFor(() => allSettled(doc), 1500);
+        await waitFor(() => allSettled(doc), 3000);
 
         setStockOnPage(doc, "2454", "聯發科");
         app.tick();
@@ -230,7 +187,7 @@ describe("App：SPA 切換股票", () => {
         assert.equal(doc.querySelectorAll(`#${CARD_ID}`).length, 1);
         assert.equal(doc.querySelectorAll(`#${TOOLBAR_ID}`).length, 1);
 
-        await waitFor(() => allSettled(doc), 1500);
+        await waitFor(() => allSettled(doc), 3000);
         const for2454 = datasetMessages(fake).filter((m) => m.stockId === "2454");
         assert.deepEqual(for2454.map((m) => m.name).sort(), [...DATASET_NAMES].sort(), "each dataset requested exactly once");
         assert.match(card(doc)?.querySelector("[data-role='sub']")?.textContent ?? "", /聯發科技股份有限公司/);
@@ -242,7 +199,7 @@ describe("App：SPA 切換股票", () => {
     test("只有名稱 / 市場別變更（同一檔股票）→ 更新標題但不重新載入", async () => {
         const { doc, fake, app } = setup();
         await app.start();
-        await waitFor(() => allSettled(doc), 1500);
+        await waitFor(() => allSettled(doc), 3000);
         const sent = datasetMessages(fake).length;
         setStockOnPage(doc, "2330", "台積電", "上櫃");
         app.tick();
@@ -431,7 +388,16 @@ describe("App：快捷鍵聚焦富果搜尋框", () => {
 // ============================================================================
 
 describe("App：擴充功能更新後 context 失效", () => {
-    test("狀態列提示重新整理，監看迴圈停止", async () => {
+    const notice = (doc: Document): HTMLElement | null => doc.getElementById(NOTICE_ID);
+    /** 舊的畫面元素全部移除，只留下獨立的提示條 */
+    const assertShutDown = (doc: Document): void => {
+        for (const id of [CARD_ID, TOOLBAR_ID, CLOCK_ID]) assert.equal(doc.getElementById(id), null, `${id} removed`);
+        assert.match(notice(doc)?.textContent ?? "", /已更新，請重新整理頁面/);
+        assert.equal(notice(doc)?.getAttribute("role"), "alert");
+        assert.equal(notice(doc)?.querySelector("button")?.textContent, "重新整理");
+    };
+
+    test("移除舊畫面並顯示提示條，監看迴圈停止", async () => {
         const realSetInterval = globalThis.setInterval;
         const realClearInterval = globalThis.clearInterval;
         const intervals = new Set<unknown>();
@@ -448,14 +414,12 @@ describe("App：擴充功能更新後 context 失效", () => {
         try {
             const { doc, fake, app } = setup();
             await app.start();
-            await waitFor(() => allSettled(doc), 1500);
+            await waitFor(() => allSettled(doc), 3000);
             assert.equal(intervals.size, 1, "one watch loop");
 
             fake.invalidate();
             app.tick();
-            const status = card(doc)?.querySelector<HTMLElement>("[data-role='status']");
-            assert.match(status?.textContent ?? "", /擴充功能已更新，請重新整理頁面/);
-            assert.ok(status?.classList.contains("fi-card__status--warn"));
+            assertShutDown(doc);
             for (const id of intervals) assert.ok(cleared.has(id), "watch loop interval cleared");
 
             // 停止後不再反應頁面變化，也不再送出訊息
@@ -463,16 +427,23 @@ describe("App：擴充功能更新後 context 失效", () => {
             setStockOnPage(doc, "2454", "聯發科");
             app.tick();
             await flush(10);
-            assert.equal(card(doc)?.dataset.stockId, "2330");
+            assertShutDown(doc);
             assert.equal(fake.sent.length, sent);
-            assert.match(status?.textContent ?? "", /請重新整理頁面/);
         } finally {
             globalThis.setInterval = realSetInterval;
             globalThis.clearInterval = realClearInterval;
         }
     });
 
-    test("資料載入中 context 失效 → 之後到達的區塊結果不會蓋掉重新整理提示", async () => {
+    test("資訊卡關閉時同樣有提示", async () => {
+        const { doc, fake, app } = setup({ local: { [LOCAL_KEYS.visible]: false } });
+        await app.start();
+        fake.invalidate();
+        app.tick();
+        assertShutDown(doc);
+    });
+
+    test("資料載入中 context 失效 → 之後到達的結果不會重新建立卡片", async () => {
         const { doc, fake, app } = setup();
         // background 延遲回應，確保 context 失效時請求仍在進行中
         fake.setHandler(async (message) => {
@@ -483,38 +454,41 @@ describe("App：擴充功能更新後 context 失效", () => {
         assert.ok(card(doc));
         fake.invalidate();
         app.tick();
-        assert.match(card(doc)?.querySelector("[data-role='status']")?.textContent ?? "", /請重新整理頁面/);
+        assertShutDown(doc);
         await flush(80);
-        // 迴歸：修正前，稍後到達的資料會把狀態列改寫為「更新於 HH:MM:SS」，提示因此消失
-        assert.match(card(doc)?.querySelector("[data-role='status']")?.textContent ?? "", /請重新整理頁面/);
+        assertShutDown(doc);
     });
 
-    test("重新整理時才發現 context 失效（ExtensionContextError）→ 停止監看、不再送出訊息", async () => {
+    test("重新整理時才發現 context 失效（ExtensionContextError）→ 同樣停止並提示", async () => {
         const { doc, fake, app } = setup();
         await app.start();
-        await waitFor(() => allSettled(doc), 1500);
+        await waitFor(() => allSettled(doc), 3000);
         fake.invalidate();
         // 使用者按下重新整理：送出請求時才發現 context 失效（tick 尚未偵測到）
         card(doc)?.querySelector<HTMLElement>("[data-action='refresh']")?.click();
         await flush(10);
+        assertShutDown(doc);
         const sent = fake.sent.length;
         setStockOnPage(doc, "2454", "聯發科");
         app.tick();
         await flush(10);
-        assert.equal(card(doc)?.dataset.stockId, "2330");
+        assert.equal(card(doc), null);
         assert.equal(fake.sent.length, sent);
+        assert.equal(doc.querySelectorAll(`#${NOTICE_ID}`).length, 1);
     });
 
-    test("重新整理時才發現 context 失效 → 狀態列保留重新整理提示", async () => {
-        const { doc, fake, app } = setup();
+    test("尚未儲存的筆記附在提示條中，不會遺失", async () => {
+        const { env, doc, fake, app } = setup();
         await app.start();
-        await waitFor(() => allSettled(doc), 1500);
+        await waitFor(() => doc.querySelector<HTMLTextAreaElement>("#fi-memo textarea")?.readOnly === false, 3000);
+        const area = doc.querySelector<HTMLTextAreaElement>("#fi-memo textarea");
+        assert.ok(area);
+        area.value = "還沒存的 <b>想法</b>";
+        area.dispatchEvent(new env.window.Event("input", { bubbles: true }));
         fake.invalidate();
-        card(doc)?.querySelector<HTMLElement>("[data-action='refresh']")?.click();
-        await flush(10);
-        // 迴歸：修正前，所有區塊以 ExtensionContextError 結束後 finish() 會把狀態列清成空字串
-        const status = card(doc)?.querySelector<HTMLElement>("[data-role='status']");
-        assert.match(status?.textContent ?? "", /擴充功能已更新，請重新整理頁面/);
-        assert.ok(status?.classList.contains("fi-card__status--warn"));
+        app.tick();
+        assertShutDown(doc);
+        assert.equal(notice(doc)?.querySelector("textarea")?.value, "還沒存的 <b>想法</b>");
+        assert.equal(notice(doc)?.querySelector("b"), null);
     });
 });

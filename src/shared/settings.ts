@@ -23,14 +23,18 @@ export const DEFAULT_SETTINGS: Readonly<UiSettings> = Object.freeze({
     theme: DEFAULT_THEME,
     shortcut: DEFAULT_SHORTCUT,
     hiddenLinks: [],
+    sectionOrder: [],
+    hiddenSections: [],
+    autoRefresh: true,
 });
 
 /** 建立一份可修改的預設設定 */
 export function defaultSettings(): UiSettings {
-    return { ...DEFAULT_SETTINGS, sections: {}, hiddenLinks: [] };
+    return { ...DEFAULT_SETTINGS, sections: {}, hiddenLinks: [], sectionOrder: [], hiddenSections: [] };
 }
 
-export function normalizeHiddenLinks(value: unknown): string[] {
+/** 設定鍵清單（外部連結 id、區塊 id）：去除重複與格式不符者 */
+export function normalizeIdList(value: unknown): string[] {
     if (!Array.isArray(value)) return [];
     return [...new Set(value.filter((v): v is string => typeof v === "string" && SETTING_KEY_PATTERN.test(v)))];
 }
@@ -61,8 +65,27 @@ export function settingsFromStorage(local: Record<string, unknown>, sync: Record
         sections: normalizeSections(local[LOCAL_KEYS.sections]),
         theme: normalizeTheme(local[LOCAL_KEYS.theme]),
         shortcut: normalizeShortcut(typeof sync[shortcutKey] === "string" ? (sync[shortcutKey] as string) : null) ?? DEFAULT_SHORTCUT,
-        hiddenLinks: normalizeHiddenLinks(local[LOCAL_KEYS.hiddenLinks]),
+        hiddenLinks: normalizeIdList(local[LOCAL_KEYS.hiddenLinks]),
+        sectionOrder: normalizeIdList(local[LOCAL_KEYS.sectionOrder]),
+        hiddenSections: normalizeIdList(local[LOCAL_KEYS.hiddenSections]),
+        autoRefresh: typeof local[LOCAL_KEYS.autoRefresh] === "boolean" ? (local[LOCAL_KEYS.autoRefresh] as boolean) : DEFAULT_SETTINGS.autoRefresh,
     };
+}
+
+/**
+ * 依使用者的排序設定排列區塊。
+ * 📌 新版新增、設定中沒有的區塊，會接在預設順序中的前一個區塊之後，不會全部掉到最後。
+ */
+export function orderSections(defaultOrder: readonly string[], saved: readonly string[]): string[] {
+    const known = new Set(defaultOrder);
+    const out = saved.filter((id, i) => known.has(id) && saved.indexOf(id) === i);
+    if (out.length === 0) return [...defaultOrder];
+    defaultOrder.forEach((id, i) => {
+        if (out.includes(id)) return;
+        const previous = i > 0 ? out.indexOf(defaultOrder[i - 1] as string) : -1;
+        out.splice(previous + 1, 0, id);
+    });
+    return out;
 }
 
 /** 一次性搬移的結果 */

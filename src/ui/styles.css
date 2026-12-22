@@ -32,7 +32,10 @@
     --fi-shadow: 0 10px 28px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.06);
     --fi-skel: #e9ebef;
     --fi-skel-hi: #f6f7f9;
-    --fi-focus: 0 0 0 2px #ffffff, 0 0 0 4px #4f46e5;
+    /* 圖表單一色相：chart 為最新一期 / 走勢線（對底色 6.3:1），chart-soft 為其餘各期（3.1:1） */
+    --fi-chart: #4f46e5;
+    --fi-chart-soft: #8a86ee;
+    --fi-border-input: #7b828d;
     --fi-scrim: rgba(15, 23, 42, 0.45);
     color-scheme: light;
 }
@@ -64,12 +67,18 @@
     --fi-shadow: 0 12px 32px rgba(0, 0, 0, 0.5), 0 2px 6px rgba(0, 0, 0, 0.3);
     --fi-skel: #2d3035;
     --fi-skel-hi: #383b41;
-    --fi-focus: 0 0 0 2px #1f2023, 0 0 0 4px #818cf8;
+    /* 對底色：chart 5.5:1、chart-soft 3.6:1 */
+    --fi-chart: #818cf8;
+    --fi-chart-soft: #6670b8;
+    --fi-border-input: #7d8590;
     --fi-scrim: rgba(0, 0, 0, 0.6);
     color-scheme: dark;
 }
 
 .fi-root, .fi-root * { box-sizing: border-box; }
+/* 元件自訂的 display 會蓋過瀏覽器預設的 [hidden]；彈出視窗沒有富果樣式可依靠，因此統一在此處理。
+   #fi-card、#fi-estimate 等元素本身就是 .fi-root，所以兩種寫法都需要 */
+.fi-root[hidden], .fi-root [hidden] { display: none !important; }
 .fi-root {
     font-family: "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", "Segoe UI", system-ui, sans-serif;
     font-size: 13px;
@@ -89,7 +98,8 @@
 }
 .fi-root a { text-decoration: none; }
 .fi-root :focus { outline: none; }
-.fi-root :focus-visible { outline: none; box-shadow: var(--fi-focus); border-radius: 6px; }
+/* 使用 outline 而非 box-shadow：Windows 高對比模式會移除陰影，outline 仍會保留 */
+.fi-root :focus-visible { outline: 2px solid var(--fi-primary); outline-offset: 2px; border-radius: 6px; }
 .fi-num { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .fi-up { color: var(--fi-up); }
 .fi-down { color: var(--fi-down); }
@@ -97,15 +107,22 @@
 .fi-strong { font-weight: 600; color: var(--fi-text); }
 .fi-sr-only { position: absolute !important; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 
+/* 富果頁首的宿主高度固定且會裁切：工具列必須維持一行，放不下的連結收進選單 */
 #fi-toolbar {
     display: flex;
-    flex-wrap: wrap;
+    flex: 0 0 auto;
     align-items: center;
     gap: 6px;
-    margin: 6px 0 2px 12px;
-    max-width: 100%;
+    width: calc(100% - 12px);
+    min-width: 0;
+    margin: 2px 0 2px 12px;
 }
-.fi-toolbar__group { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+#fi-toolbar .fi-btn { height: 26px; }
+#fi-toolbar .fi-seg__btn { height: 24px; }
+#fi-toolbar [hidden] { display: none; }
+#fi-toolbar button:disabled { opacity: .5; cursor: not-allowed; }
+.fi-toolbar__group { display: inline-flex; flex: none; align-items: center; gap: 6px; }
+.fi-toolbar--compact .fi-toolbar__controls .fi-btn__text { display: none; }
 .fi-toolbar__sep { width: 1px; height: 18px; background: var(--fi-border-strong); margin: 0 2px; }
 .fi-btn, .fi-root a.fi-btn {
     display: inline-flex;
@@ -139,6 +156,9 @@
 }
 .fi-seg__btn + .fi-seg__btn { border-left: 1px solid var(--fi-border); }
 .fi-seg__btn[aria-pressed="true"] { background: var(--fi-primary); color: var(--fi-on-primary); font-weight: 600; }
+/* 外層 overflow: hidden 會裁掉外側的焦點框，因此畫在按鈕內側；已選取者底色就是主色，改用文字色 */
+.fi-root .fi-seg__btn:focus-visible { outline-offset: -4px; }
+.fi-root .fi-seg__btn[aria-pressed="true"]:focus-visible { outline-color: var(--fi-on-primary); }
 .fi-seg__btn:not([aria-pressed="true"]):hover { background: var(--fi-surface-2); color: var(--fi-text); }
 .fi-switch { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; font-size: 12px; color: var(--fi-text-2); user-select: none; margin: 0; }
 .fi-switch input { position: absolute; opacity: 0; width: 1px; height: 1px; margin: 0; }
@@ -146,7 +166,7 @@
 .fi-switch__track::after { content: ""; position: absolute; top: 3px; left: 3px; width: 12px; height: 12px; border-radius: 50%; background: #fff; transition: transform .2s ease; box-shadow: 0 1px 2px rgba(0,0,0,.25); }
 .fi-switch input:checked + .fi-switch__track { background: var(--fi-primary); }
 .fi-switch input:checked + .fi-switch__track::after { transform: translateX(14px); }
-.fi-switch input:focus-visible + .fi-switch__track { box-shadow: var(--fi-focus); }
+.fi-switch input:focus-visible + .fi-switch__track { outline: 2px solid var(--fi-primary); outline-offset: 2px; }
 
 #fi-estimate {
     display: inline-flex;
@@ -296,7 +316,7 @@
     align-items: center;
     gap: 6px;
     width: 100%;
-    padding: 9px 0;
+    padding: 7px 0;
     border: 0;
     background: var(--fi-bg);
     color: var(--fi-text-2);
@@ -312,7 +332,7 @@
 .fi-section__meta { flex: 1; min-width: 0; font-size: 11px; font-weight: 400; color: var(--fi-text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fi-chevron { flex: none; width: 16px; height: 16px; color: var(--fi-text-3); transition: transform .2s ease; }
 .fi-section__header[aria-expanded="false"] .fi-chevron { transform: rotate(-90deg); }
-.fi-section__body { padding: 0 0 10px; }
+.fi-section__body { padding: 0 0 8px; }
 .fi-section__body[hidden] { display: none; }
 
 .fi-skel { display: grid; gap: 7px; padding: 2px 0 6px; }
@@ -332,7 +352,7 @@
 .fi-note { margin-top: 6px; color: var(--fi-text-3); font-size: 11px; }
 .fi-link-btn { border: 0; background: none; padding: 0; color: var(--fi-link); font-size: 12px; font-weight: 600; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
 
-.fi-row { display: flex; align-items: flex-start; gap: 8px; margin-bottom: 7px; }
+.fi-row { display: flex; align-items: flex-start; gap: 8px; margin-bottom: 5px; }
 .fi-row:last-child { margin-bottom: 0; }
 .fi-row__label { flex: none; width: 64px; display: flex; align-items: center; gap: 6px; color: var(--fi-text-3); font-size: 12px; line-height: 22px; }
 .fi-row__content { flex: 1; min-width: 0; overflow-wrap: anywhere; color: var(--fi-text); }
@@ -367,15 +387,19 @@ button.fi-chip { cursor: pointer; font: inherit; font-size: 12px; }
 .fi-more:hover { color: var(--fi-text); border-color: var(--fi-text-3); }
 .fi-overflow { display: contents; }
 tbody.fi-overflow { display: table-row-group; }
-.fi-overflow[hidden] { display: none; }
 
-.fi-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.fi-table { width: 100%; margin: 0; border-collapse: collapse; font-size: 12px; }
+/* 富果的表格樣式會滲入（th 字級 9.6px、近白色的上邊線、全站的 table td { width: 1% }）：以較高優先度重設本擴充功能沒有指定的屬性 */
+.fi-root .fi-table th, .fi-root .fi-table td { width: auto; border-top: 0; border-left: 0; border-right: 0; background: none; font-size: 12px; line-height: 1.5; }
+.fi-root .fi-compare__table th, .fi-root .fi-compare__table td { width: auto; }
 .fi-table th { padding: 4px 6px; color: var(--fi-text-3); font-weight: 500; text-align: left; border-bottom: 1px solid var(--fi-border); white-space: nowrap; }
-.fi-table td { padding: 5px 6px; border-bottom: 1px dashed var(--fi-border); vertical-align: middle; }
+.fi-table td { padding: 3px 6px; border-bottom: 1px dashed var(--fi-border); vertical-align: middle; }
 .fi-table tr:last-child td { border-bottom: 0; }
 .fi-table th:first-child, .fi-table td:first-child { padding-left: 0; }
 .fi-table th:last-child, .fi-table td:last-child { padding-right: 0; }
 .fi-table .fi-num, .fi-table th.fi-num { text-align: right; }
+.fi-table .fi-left { text-align: left; }
+.fi-root .fi-table .fi-table__mark td { background: var(--fi-surface); font-weight: 600; }
 .fi-table__muted td { color: var(--fi-text-3); }
 
 .fi-bar { display: inline-block; vertical-align: middle; position: relative; width: 84px; height: 8px; border-radius: 4px; background: var(--fi-surface-2); overflow: hidden; }
@@ -392,7 +416,7 @@ tbody.fi-overflow { display: table-row-group; }
 .fi-mix__pct { text-align: right; color: var(--fi-text-2); }
 
 .fi-kpis { display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 6px; }
-.fi-kpi { padding: 6px 8px; border-radius: 6px; background: var(--fi-surface); border: 1px solid var(--fi-border); min-width: 0; cursor: help; }
+.fi-kpi { padding: 4px 8px; border-radius: 6px; background: var(--fi-surface); border: 1px solid var(--fi-border); min-width: 0; cursor: help; }
 .fi-kpi__label { font-size: 11px; color: var(--fi-text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .fi-kpi__value { font-size: 14px; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--fi-text); }
 
@@ -400,6 +424,7 @@ tbody.fi-overflow { display: table-row-group; }
 .fi-badge--up { background: var(--fi-up-bg); color: var(--fi-up-strong); }
 .fi-badge--down { background: var(--fi-down-bg); color: var(--fi-down-strong); }
 .fi-badge--warn { background: var(--fi-warn-bg); color: var(--fi-warn); }
+.fi-alert-detail { flex: 1 1 100%; max-height: 30vh; overflow-y: auto; font-size: 12px; color: var(--fi-text-2); white-space: pre-line; overflow-wrap: anywhere; }
 
 .fi-range { position: relative; height: 6px; margin: 14px 4px 18px; border-radius: 3px; background: linear-gradient(90deg, var(--fi-surface-2), var(--fi-accent)); }
 .fi-range__mark { position: absolute; top: 50%; transform: translate(-50%, -50%); }
@@ -409,8 +434,9 @@ tbody.fi-overflow { display: table-row-group; }
 .fi-range__label--left { transform: none; left: 0 !important; }
 .fi-range__label--right { transform: none; right: 0; left: auto !important; }
 
-.fi-group-title { display: flex; align-items: center; gap: 6px; margin: 8px 0 4px; font-size: 12px; font-weight: 600; color: var(--fi-text-2); }
+.fi-group-title { display: flex; align-items: center; gap: 6px; margin: 10px 0 4px; font-size: 12px; font-weight: 600; color: var(--fi-text-2); }
 .fi-group-title:first-child { margin-top: 0; }
+.fi-group-title .fi-muted { font-weight: 400; }
 .fi-cat { border-top: 1px dashed var(--fi-border); }
 .fi-cat:first-of-type { border-top: 0; }
 .fi-cat__head { display: flex; align-items: center; gap: 6px; width: 100%; padding: 5px 0; border: 0; background: transparent; color: var(--fi-text); font-size: 12px; text-align: left; cursor: pointer; }
@@ -419,7 +445,71 @@ tbody.fi-overflow { display: table-row-group; }
 .fi-cat__count { color: var(--fi-text-3); font-size: 11px; }
 .fi-cat__head[aria-expanded="false"] .fi-chevron { transform: rotate(-90deg); }
 .fi-cat__body { padding: 0 0 6px; }
-.fi-cat__body[hidden] { display: none; }
+
+.fi-nowrap { white-space: nowrap; }
+.fi-partial { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; margin-top: 6px; color: var(--fi-warn); font-size: 12px; }
+
+/* 圖表（元件見 components.ts）；數字一律另有文字或明細表格 */
+.fi-chart { margin-top: 10px; }
+.fi-chart__head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 12px; margin-bottom: 4px; font-size: 11px; color: var(--fi-text-3); }
+.fi-cols { display: flex; align-items: stretch; height: 64px; margin-bottom: 18px; border-bottom: 1px solid var(--fi-border-strong); }
+.fi-cols__slot { position: relative; display: flex; flex: 1 1 0; align-items: flex-end; justify-content: center; min-width: 0; padding: 0 1px; }
+.fi-cols__bar { display: block; width: 100%; max-width: 24px; border-radius: 3px 3px 0 0; background: var(--fi-chart-soft); }
+.fi-cols__bar--now { background: var(--fi-chart); }
+.fi-cols__bar--neg { height: 3px; border-radius: 0; background: var(--fi-down); }
+.fi-cols__slot:hover .fi-cols__bar:not(.fi-cols__bar--neg) { background: var(--fi-chart); }
+.fi-cols__tick { position: absolute; top: calc(100% + 2px); left: 1px; font-size: 11px; line-height: 14px; color: var(--fi-text-3); font-variant-numeric: tabular-nums; }
+.fi-cols__tick--end { left: auto; right: 0; }
+.fi-spark { position: relative; height: 30px; margin: 6px 5px 6px 1px; }
+.fi-spark__svg { display: block; width: 100%; height: 100%; overflow: visible; }
+.fi-spark__line { fill: none; stroke: var(--fi-chart); stroke-width: 2px; stroke-linejoin: round; stroke-linecap: round; }
+.fi-spark__dot { position: absolute; left: 100%; width: 8px; height: 8px; margin: -4px 0 0 -4px; border-radius: 50%; background: var(--fi-chart); box-shadow: 0 0 0 2px var(--fi-bg); }
+.fi-spark__hits { position: absolute; inset: -4px 0; display: flex; }
+.fi-spark__hit { flex: 1 1 0; }
+.fi-duo { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px 20px; }
+.fi-duo__cell { min-width: 0; }
+.fi-duo__label { font-size: 11px; color: var(--fi-text-3); }
+.fi-duo__value { font-size: 14px; font-weight: 700; color: var(--fi-text); }
+.fi-duo__delta { font-size: 12px; font-weight: 600; }
+.fi-duo__foot { display: flex; justify-content: space-between; gap: 8px; font-size: 11px; color: var(--fi-text-3); }
+.fi-duo__foot strong { color: var(--fi-text); }
+.fi-mini { display: block; width: 100%; height: 3px; margin-top: 1px; border-radius: 2px; overflow: hidden; }
+.fi-mini__fill { display: block; height: 100%; min-width: 1px; margin-left: auto; border-radius: 2px; background: var(--fi-chart-soft); }
+.fi-mini__fill--neg { background: var(--fi-down); }
+.fi-root .fi-table .fi-mini-cell { width: 26%; min-width: 60px; }
+.fi-mini-cell .fi-mini { height: 6px; margin: 0; border-radius: 3px; }
+.fi-mini-cell .fi-mini__fill { margin-left: 0; border-radius: 3px; }
+.fi-scroll { overflow-x: auto; }
+.fi-detail, .fi-scroll + .fi-more { margin-top: 6px; }
+.fi-detail__panel { margin-top: 4px; }
+.fi-fact { display: flex; flex-direction: column; padding: 6px 10px; border: 1px solid var(--fi-border-strong); border-radius: 6px; background: var(--fi-surface); font-size: 12px; font-variant-numeric: tabular-nums; }
+.fi-fact + .fi-group-title { margin-top: 10px; }
+
+.fi-val { padding: 4px 0 6px; font-size: 12px; }
+.fi-val__head { display: flex; align-items: baseline; gap: 8px; }
+.fi-val__label { flex: none; width: 68px; color: var(--fi-text-3); }
+.fi-val__pct { margin-left: auto; color: var(--fi-text-2); }
+.fi-val__track { position: relative; height: 4px; margin: 7px 5px 6px; border-radius: 2px; background: var(--fi-border-strong); }
+.fi-val__median { position: absolute; top: -4px; width: 2px; height: 12px; margin-left: -1px; background: var(--fi-text-3); }
+.fi-val__now { position: absolute; top: -3px; width: 10px; height: 10px; margin-left: -5px; border-radius: 50%; background: var(--fi-chart); box-shadow: 0 0 0 2px var(--fi-bg); }
+.fi-val__foot { display: flex; justify-content: space-between; gap: 8px; font-size: 11px; color: var(--fi-text-3); }
+.fi-key { display: inline-block; margin-right: 4px; vertical-align: middle; }
+.fi-key--now { width: 8px; height: 8px; border-radius: 50%; background: var(--fi-chart); }
+.fi-key--median { width: 2px; height: 10px; background: var(--fi-text-3); }
+
+.fi-ann { padding: 4px 0; font-size: 12px; }
+.fi-ann .fi-ann__head { align-items: flex-start; padding: 0; }
+.fi-ann__title { min-width: 0; }
+.fi-ann__time { display: block; color: var(--fi-text-3); font-size: 11px; }
+.fi-ann__subject { display: block; overflow-wrap: anywhere; font-weight: 600; color: var(--fi-text); }
+.fi-ann__plain { padding-left: 22px; }
+.fi-ann__detail { padding: 4px 0 4px 22px; color: var(--fi-text-2); white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* 高對比模式會移除背景色：長條與標記改用系統文字色，圖表才不會消失 */
+@media (forced-colors: active) {
+    .fi-cols__bar, .fi-mini__fill, .fi-spark__dot, .fi-val__track, .fi-val__now, .fi-val__median, .fi-key { forced-color-adjust: none; background: CanvasText; }
+    .fi-spark__line { stroke: CanvasText; }
+}
 
 .fi-modal-backdrop {
     position: fixed;
@@ -453,7 +543,7 @@ tbody.fi-overflow { display: table-row-group; }
     width: 100%;
     height: 40px;
     padding: 0 64px 0 12px;
-    border: 1px solid var(--fi-border-strong);
+    border: 1px solid var(--fi-border-input);
     border-radius: 8px;
     background: var(--fi-surface);
     color: var(--fi-text);
@@ -461,7 +551,7 @@ tbody.fi-overflow { display: table-row-group; }
     font-size: 15px;
 }
 .fi-search__input::placeholder { color: var(--fi-text-3); }
-.fi-search__input:focus { border-color: var(--fi-primary); box-shadow: var(--fi-focus); outline: none; }
+.fi-root .fi-search__input:focus { border-color: var(--fi-primary); outline: 2px solid var(--fi-primary); outline-offset: 1px; border-radius: 8px; }
 .fi-search__hint { position: absolute; right: 10px; top: 50%; transform: translateY(-50%); font-size: 11px; color: var(--fi-text-3); pointer-events: none; }
 .fi-search__results { margin-top: 10px; }
 .fi-search__group { margin: 10px 0 4px; font-size: 11px; font-weight: 600; color: var(--fi-text-3); }

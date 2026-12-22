@@ -1,286 +1,24 @@
 /**
- * 資訊卡（InfoCard）：以假的 CardDeps 控制每個資料集的回應時機，
- * 資料一律由 tests/fixtures 的真實 API 回應經 src/core 解析器產生。
+ * 資訊卡（InfoCard）：以假的 CardDeps 控制每個資料集的回應時機（見 tests/helpers/card.ts）。
  */
 import { afterEach, beforeEach, describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { fixture } from "../helpers/fixtures";
-import { flush, setupFuglePage } from "../helpers/dom";
-import type { DomEnv } from "../helpers/dom";
-import { CARD_ID, InfoCard } from "../../src/content/card";
-import type { CardDeps } from "../../src/content/card";
+import { CTX_2330, CTX_2454, DATA_2330, NOW, RELATED, SECTION_IDS, cleanup, hms, isClean, meta, setup } from "../helpers/card";
+import { CARD_ID } from "../../src/content/card";
 import { ApiError } from "../../src/content/api";
-import type { DatasetResponse } from "../../src/content/api";
-import type { StockContext } from "../../src/content/page";
 import { SECTIONS } from "../../src/content/sections";
-import { parseBasic, parseCapacity, parseEtfHoldings, parseNames, parseRatings, parseRelations } from "../../src/core/esun";
-import { summarizeMajor, toMajorPeriod } from "../../src/core/major";
-import { buildMarketSnapshot, indexMarketList } from "../../src/core/market";
-import type { MarketIndex } from "../../src/core/market";
-import type { MarketListId } from "../../src/shared/constants";
 import { DATASET_NAMES } from "../../src/shared/messages";
-import type { DatasetMap, DatasetName, Meta } from "../../src/shared/messages";
-import { defaultSettings } from "../../src/shared/settings";
-import type { CategoryType, MajorPeriod, RelatedGroups, UiSettings } from "../../src/shared/types";
+import type { DatasetName, Meta } from "../../src/shared/messages";
+import type { UiSettings } from "../../src/shared/types";
 
-// ============================================================================
-// 真實資料（fixtures → src/core 解析器）
-// ============================================================================
-
-/** 2026-11-05 13:00 台北時間 */
-const NOW = new Date("2026-11-05T05:00:00Z");
-const PRICE = 2260; // fugle-stock-page.html 上的現價
-
-function marketSnapshot(stockId: string): DatasetMap["market"] {
-    const list = (name: string, key: "V1" | "V2"): MarketIndex => indexMarketList(fixture(name), key);
-    const indexes: Record<MarketListId, MarketIndex | undefined> = {
-        nav: list("market-nav.json", "V1"),
-        pb: list("market-pb.json", "V1"),
-        eps: list("market-eps.json", "V1"),
-        pe: list("market-pe.json", "V1"),
-        dividendYield: list("market-yield.json", "V1"),
-        grossMargin: list("market-margin.json", "V1"),
-        roe: list("market-roe.json", "V1"),
-        roa: list("market-roa.json", "V1"),
-        trustBuy: list("market-trustbuy.json", "V2"),
-        trustSell: list("market-trustsell.json", "V2"),
-        foreignBuy: list("market-foreignbuy.json", "V2"),
-        foreignSell: list("market-foreignsell.json", "V2"),
-        trustHold: list("market-trusthold.json", "V2"),
-        foreignHold: list("market-foreignhold.json", "V2"),
-    };
-    return buildMarketSnapshot(stockId, indexes);
-}
-
-function majorPeriod(name: string, days: number): MajorPeriod {
-    const raw = summarizeMajor(fixture(name));
-    assert.ok(raw);
-    const period = toMajorPeriod(raw, days);
-    assert.ok(period);
-    return period;
-}
-
-const DATA_2330: DatasetMap = {
-    basic: parseBasic(fixture("basic-2330.json")),
-    industry: parseNames(fixture("industry-2330.json")),
-    concept: parseNames(fixture("concept-2330.json")),
-    group: parseNames(fixture("group-2330.json")),
-    relations: {
-        suppliers: parseRelations(fixture("relation-suppliers-2330.json")),
-        customers: parseRelations(fixture("relation-customers-2330.json")),
-        rivals: [],
-        alliances: [],
-        investOuts: [],
-        investIns: [],
-        failed: 0,
-    },
-    ratings: parseRatings(fixture("ratings-2330.json")),
-    etf: parseEtfHoldings(fixture("etf-2330.synthetic.json")),
-    capacity: parseCapacity(fixture("capacity-2330.json")),
-    major: { periods: [majorPeriod("major1-2330.json", 1), null, majorPeriod("major5-2330.json", 5), null, null] },
-    market: marketSnapshot("2330"),
-};
-
-/** 另一檔股票（用來驗證切換股票時不會混用資料） */
-const DATA_2454: DatasetMap = {
-    ...DATA_2330,
-    basic: DATA_2330.basic ? { ...DATA_2330.basic, shortName: "聯發科", fullName: "聯發科技股份有限公司", listedDate: "2001/07/23" } : null,
-    // 以主 5 的真實占比（-17.84%）作為 2454 的主 1，與 2330 的 -21.73% 區分
-    major: { periods: [{ ...majorPeriod("major5-2330.json", 5), days: 1 }, null, null, null, null] },
-};
-
-const RELATED: RelatedGroups = {
-    產業: [{ type: "產業", name: "晶圓代工", total: 4, stocks: [{ code: "2303", name: "聯電", capital: 1253 }, { code: "5347", name: "世界", capital: 189 }] }],
-    集團: [],
-    概念: [],
-};
-const EMPTY_RELATED: RelatedGroups = { 產業: [], 集團: [], 概念: [] };
-
-const CTX_2330: StockContext = { stockId: "2330", name: "台積電", market: "上市" };
-const CTX_2454: StockContext = { stockId: "2454", name: "聯發科", market: "上市" };
-
-const SECTION_IDS = SECTIONS.map((s) => s.id);
-
-const pad = (n: number): string => String(n).padStart(2, "0");
-/** 卡片狀態列使用本地時間 HH:MM:SS */
-const hms = (ms: number): string => {
-    const d = new Date(ms);
-    return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
-};
-const meta = (ageMs = 5_000, stale = false): Meta => ({ fetchedAt: NOW.getTime() - ageMs, stale });
-
-// ============================================================================
-// 測試替身
-// ============================================================================
-
-interface FetchCall {
-    name: DatasetName;
-    stockId: string;
-    force: boolean;
-    settled: boolean;
-    resolve(value: { data: unknown; meta: Meta }): void;
-    reject(error: unknown): void;
-}
-
-interface Harness {
-    env: DomEnv;
-    doc: Document;
-    card: InfoCard;
-    settings: UiSettings;
-    calls: FetchCall[];
-    log: {
-        setSection: Array<[string, boolean]>;
-        patches: Array<Partial<UiSettings>>;
-        navigate: string[];
-        categories: Array<[CategoryType, string]>;
-        related: Array<{ stockId: string; limit: number }>;
-        popout: number;
-        contextLost: number;
-        changed: number;
-    };
-    el(): HTMLElement;
-    section(id: string): HTMLElement;
-    state(id: string): string | undefined;
-    status(): HTMLElement;
-    summary(): Array<[string, string, string]>;
-    pending(name: DatasetName, stockId?: string): FetchCall[];
-    resolve<K extends DatasetName>(name: K, opts?: { data?: DatasetMap[K]; meta?: Meta; stockId?: string }): Promise<void>;
-    reject(name: DatasetName, error: unknown, stockId?: string): Promise<void>;
-    resolveAll(opts?: { data?: DatasetMap; meta?: (name: DatasetName) => Meta; stockId?: string; except?: DatasetName[] }): Promise<void>;
-    click(selector: string, init?: MouseEventInit): MouseEvent;
-}
-
-let current: Harness | null = null;
-
-function setup(options: { settings?: Partial<UiSettings>; related?: RelatedGroups; price?: number | null } = {}): Harness {
-    const env = setupFuglePage();
-    const settings: UiSettings = { ...defaultSettings(), ...options.settings };
-    const calls: FetchCall[] = [];
-    const log: Harness["log"] = { setSection: [], patches: [], navigate: [], categories: [], related: [], popout: 0, contextLost: 0, changed: 0 };
-    let card: InfoCard | null = null;
-
-    const deps: CardDeps = {
-        getSettings: () => settings,
-        updateSettings: (patch) => {
-            log.patches.push(patch);
-            Object.assign(settings, patch);
-            card?.applySettings(settings);
-        },
-        setSection: (id, open) => {
-            log.setSection.push([id, open]);
-            settings.sections = { ...settings.sections, [id]: open };
-        },
-        fetchDataset: <K extends DatasetName>(name: K, stockId: string, force: boolean) =>
-            new Promise<DatasetResponse<K>>((resolve, reject) => {
-                calls.push({ name, stockId, force, settled: false, resolve: resolve as FetchCall["resolve"], reject });
-            }),
-        fetchRelated: async (stockId, _extra, limit) => {
-            log.related.push({ stockId, limit });
-            return options.related ?? EMPTY_RELATED;
-        },
-        readPrice: () => (options.price === undefined ? PRICE : options.price),
-        navigate: (code) => log.navigate.push(code),
-        openCategory: (type, name) => log.categories.push([type, name]),
-        popout: () => log.popout++,
-        changed: () => log.changed++,
-        contextLost: () => log.contextLost++,
-        now: () => NOW,
-    };
-    card = new InfoCard(deps);
-    const theCard = card;
-
-    const el = (): HTMLElement => {
-        const e = theCard.element;
-        assert.ok(e, "card element should exist");
-        return e;
-    };
-    const section = (id: string): HTMLElement => {
-        const s = el().querySelector<HTMLElement>(`.fi-section[data-section="${id}"]`);
-        assert.ok(s, `section ${id} should exist`);
-        return s;
-    };
-    const pending = (name: DatasetName, stockId?: string): FetchCall[] => calls.filter((c) => !c.settled && c.name === name && (stockId === undefined || c.stockId === stockId));
-
-    const h: Harness = {
-        env,
-        doc: env.document,
-        card: theCard,
-        settings,
-        calls,
-        log,
-        el,
-        section,
-        state: (id) => section(id).dataset.state,
-        status: () => {
-            const s = el().querySelector<HTMLElement>("[data-role='status']");
-            assert.ok(s);
-            return s;
-        },
-        summary: () =>
-            [...el().querySelectorAll<HTMLElement>(".fi-summary__item")].map((b) => {
-                const value = b.querySelector<HTMLElement>(".fi-summary__value");
-                const tone = [...(value?.classList ?? [])].find((c) => /^fi-(up|down|flat)$/.test(c)) ?? "";
-                return [b.querySelector(".fi-summary__label")?.textContent ?? "", value?.textContent ?? "", tone];
-            }),
-        pending,
-        async resolve(name, opts = {}) {
-            const list = pending(name, opts.stockId);
-            assert.ok(list.length > 0, `no pending fetch for ${name}`);
-            const source = opts.stockId === "2454" ? DATA_2454 : DATA_2330;
-            for (const c of list) {
-                c.settled = true;
-                c.resolve({ data: opts.data !== undefined ? opts.data : source[name], meta: opts.meta ?? meta() });
-            }
-            await flush();
-        },
-        async reject(name, error, stockId) {
-            const list = pending(name, stockId);
-            assert.ok(list.length > 0, `no pending fetch for ${name}`);
-            for (const c of list) {
-                c.settled = true;
-                c.reject(error);
-            }
-            await flush();
-        },
-        async resolveAll(opts = {}) {
-            for (const name of DATASET_NAMES) {
-                if (opts.except?.includes(name)) continue;
-                for (const c of pending(name, opts.stockId)) {
-                    const source = opts.data ?? (c.stockId === "2454" ? DATA_2454 : DATA_2330);
-                    c.settled = true;
-                    c.resolve({ data: source[name], meta: opts.meta ? opts.meta(name) : meta() });
-                }
-            }
-            await flush();
-        },
-        click(selector, init = {}) {
-            const target = el().querySelector<HTMLElement>(selector);
-            assert.ok(target, `element ${selector} should exist`);
-            const event = new env.window.MouseEvent("click", { bubbles: true, cancelable: true, button: 0, ...init });
-            target.dispatchEvent(event);
-            return event;
-        },
-    };
-    current = h;
-    return h;
-}
-
-afterEach(() => {
-    if (!current) return;
-    try {
-        current.card.remove();
-    } finally {
-        current.env.cleanup();
-        current = null;
-    }
-});
+afterEach(cleanup);
 
 // ============================================================================
 // 載入與渲染
 // ============================================================================
 
 describe("InfoCard.load：立即顯示骨架", () => {
-    test("標題用頁面上的名稱 / 代碼 / 市場別，10 個區塊皆為載入中並顯示骨架", () => {
+    test("標題用頁面上的名稱 / 代碼 / 市場別，所有區塊皆為載入中並顯示骨架", () => {
         const h = setup();
         h.card.load(CTX_2330);
 
@@ -294,7 +32,6 @@ describe("InfoCard.load：立即顯示骨架", () => {
         assert.equal(el.querySelector("[data-action='refresh']")?.getAttribute("aria-busy"), "true");
 
         const sections = [...el.querySelectorAll<HTMLElement>(".fi-section")];
-        assert.equal(sections.length, 10);
         assert.deepEqual(
             sections.map((s) => s.dataset.section),
             SECTION_IDS
@@ -375,7 +112,7 @@ describe("InfoCard：各區塊獨立填入", () => {
         assert.equal(h.state("relation"), "ready");
         assert.equal(h.state("rating"), "loading");
         await h.resolve("ratings");
-        await h.resolve("etf");
+        await h.resolveAll();
         for (const id of SECTION_IDS) assert.notEqual(h.state(id), "loading", id);
         assert.equal(h.el().querySelectorAll(".fi-skel").length, 0);
         assert.equal(h.el().querySelector("[data-action='refresh']")?.getAttribute("aria-busy"), "false");
@@ -396,12 +133,13 @@ describe("InfoCard：各區塊獨立填入", () => {
         const h = setup();
         h.card.load(CTX_2330);
         await h.resolveAll({
-            data: { ...DATA_2330, capacity: [], major: { periods: [null, null, null, null, null] } },
+            data: { ...DATA_2330, capacity: [], major: { periods: [null, null, null, null, null], failedDays: [] } },
         });
         // 真實關係資料只有供應商 / 客戶，沒有轉投資 → 投資佈局為空
         assert.equal(h.state("invest"), "empty");
-        assert.equal(h.state("capacity"), "empty");
-        assert.equal(h.section("capacity").querySelector(".fi-section__body")?.innerHTML, "");
+        assert.equal(h.section("invest").querySelector(".fi-section__body")?.innerHTML, "");
+        assert.equal(h.state("capacity"), "ready", "a section the user opened explains why it is empty");
+        assert.ok(h.section("capacity").querySelector(".fi-empty"));
         assert.equal(h.state("related"), "empty", "no related groups");
         assert.equal(h.state("major"), "ready");
         assert.equal(h.section("major").querySelector(".fi-empty")?.textContent, "暫無主力買賣資料");
@@ -439,8 +177,9 @@ describe("InfoCard：錯誤與重試", () => {
         assert.ok(h.section("capacity").querySelector(".fi-skel"));
         const retried = h.calls.slice(before);
         assert.deepEqual(
-            retried.map((c) => [c.name, c.stockId, c.force]),
-            [["capacity", "2330", false]]
+            // 略過快取（含來源暫時失敗的紀錄），但沿用本次載入開始後取得的部分
+            retried.map((c) => [c.name, c.stockId, c.force, c.freshAfter]),
+            [["capacity", "2330", true, NOW.getTime()]]
         );
 
         await h.resolve("capacity");
@@ -457,20 +196,14 @@ describe("InfoCard：錯誤與重試", () => {
         await h.resolveAll();
         assert.equal(h.state("relation"), "error");
         assert.equal(h.state("invest"), "error");
-        assert.match(h.status().textContent ?? "", /2 個區塊載入失敗$/);
+        assert.match(h.status().textContent ?? "", /2 個區塊載入失敗/);
 
         const before = h.calls.length;
         h.click(".fi-section[data-section='relation'] [data-action='retry']");
         assert.deepEqual(h.calls.slice(before).map((c) => c.name).sort(), ["group", "relations"]);
+        assert.equal(h.state("invest"), "loading", "every section using the retried dataset reloads with it");
         await h.resolveAll();
         assert.equal(h.state("relation"), "ready");
-        assert.match(h.status().textContent ?? "", /1 個區塊載入失敗$/);
-
-        // 投資佈局重試：relations 已在上一輪成功取得 → 不再發出請求
-        const before2 = h.calls.length;
-        h.click(".fi-section[data-section='invest'] [data-action='retry']");
-        await flush();
-        assert.equal(h.calls.length, before2);
         assert.equal(h.state("invest"), "empty");
         assert.equal(h.status().textContent, `更新於 ${hms(NOW.getTime() - 5_000)}`);
     });
@@ -512,8 +245,7 @@ describe("InfoCard：錯誤與重試", () => {
         for (const name of DATASET_NAMES) await h.reject(name, new Error("offline"));
         assert.equal(h.status().textContent, "⚠ 資料載入失敗，可點區塊內的「重試」");
         assert.ok(h.status().classList.contains("fi-card__status--warn"));
-        // 相關個股在分類全部失敗時仍以空分類查詢，因此為 empty 而非 error
-        assert.equal(h.state("related"), "empty");
+        // 相關個股另有本地資料庫可用，因此不會是 error
         for (const id of SECTION_IDS.filter((x) => x !== "related")) assert.equal(h.state(id), "error", id);
     });
 });
@@ -522,7 +254,7 @@ describe("InfoCard：狀態列", () => {
     const cases: Array<{ title: string; meta: (name: DatasetName) => Meta; expected: string; warn: boolean }> = [
         { title: "新資料 → 更新於", meta: () => meta(5_000), expected: `更新於 ${hms(NOW.getTime() - 5_000)}`, warn: false },
         { title: "超過 1 分鐘的快取 → 快取資料", meta: (n) => meta(n === "ratings" ? 10 * 60_000 : 5_000), expected: `快取資料 · 取得於 ${hms(NOW.getTime() - 10 * 60_000)}`, warn: false },
-        { title: "任一資料集為過期快取 → 離線快取警告（取最舊時間）", meta: (n) => (n === "market" ? meta(2 * 3_600_000, true) : meta(5_000)), expected: `⚠ 網路異常，顯示離線快取（${hms(NOW.getTime() - 2 * 3_600_000)}）`, warn: true },
+        { title: "任一資料集為過期快取 → 離線快取警告（取最舊時間）", meta: (n) => (n === "market" ? meta(2 * 3_600_000, true) : meta(5_000)), expected: `⚠ 網路異常，部分資料為離線快取（${hms(NOW.getTime() - 2 * 3_600_000)}）`, warn: true },
     ];
     for (const c of cases) {
         test(c.title, async () => {
@@ -539,7 +271,7 @@ describe("InfoCard：狀態列", () => {
         h.card.load(CTX_2330);
         await h.reject("capacity", new Error("x"));
         await h.resolveAll({ meta: (n) => (n === "basic" ? meta(60_000 * 30, true) : meta()) });
-        assert.equal(h.status().textContent, `⚠ 網路異常，顯示離線快取（${hms(NOW.getTime() - 30 * 60_000)}） · 1 個區塊載入失敗`);
+        assert.equal(h.status().textContent, `⚠ 網路異常，部分資料為離線快取（${hms(NOW.getTime() - 30 * 60_000)}） · 1 個區塊載入失敗`);
     });
 });
 
@@ -643,10 +375,10 @@ describe("InfoCard.applySettings", () => {
     const positions: Array<{ position: UiSettings["position"]; classes: string[]; parent: string }> = [
         { position: "right", classes: ["fi-card--floating", "fi-card--right"], parent: "body" },
         { position: "left", classes: ["fi-card--floating", "fi-card--left"], parent: "body" },
-        { position: "default", classes: [], parent: ".card-group-header" },
+        { position: "default", classes: [], parent: ".body" },
     ];
     for (const p of positions) {
-        test(`位置 ${p.position} → ${p.classes.join(" ") || "嵌入富果頁首"}`, () => {
+        test(`位置 ${p.position} → ${p.classes.join(" ") || "嵌入富果頁首之後"}`, () => {
             const h = setup({ settings: { position: p.position } });
             h.card.load(CTX_2330);
             const el = h.el();
@@ -654,16 +386,18 @@ describe("InfoCard.applySettings", () => {
                 assert.equal(el.classList.contains(cls), p.classes.includes(cls), cls);
             }
             assert.equal(el.parentElement, h.doc.querySelector(p.parent));
+            // 頁首是 sticky：卡片必須是它的兄弟節點，放在裡面捲動時會釘住不動
+            if (p.position === "default") assert.equal(h.doc.querySelector(".card-group-header")?.nextElementSibling, el);
             assert.match(el.querySelector<HTMLElement>("[data-role='position']")?.title ?? "", new RegExp(`目前：${{ right: "靠右", left: "靠左", default: "嵌入" }[p.position]}`));
         });
     }
 
-    test("從浮動改為嵌入再改回浮動，元素在 body 與頁首之間移動且不重複", () => {
+    test("從浮動改為嵌入再改回浮動，元素在 body 與頁首之後移動且不重複", () => {
         const h = setup();
         h.card.load(CTX_2330);
         h.settings.position = "default";
         h.card.applySettings(h.settings);
-        assert.equal(h.el().parentElement, h.doc.querySelector(".card-group-header"));
+        assert.equal(h.doc.querySelector(".card-group-header")?.nextElementSibling, h.el());
         h.settings.position = "left";
         h.card.applySettings(h.settings);
         assert.equal(h.el().parentElement, h.doc.body);
@@ -725,7 +459,7 @@ describe("InfoCard 互動（事件委派）", () => {
         assert.deepEqual(h.log.setSection, [
             ["basic", false],
             ["basic", true],
-            ["capacity", true],
+            ["capacity", false],
         ]);
     });
 
@@ -804,7 +538,7 @@ describe("InfoCard 互動（事件委派）", () => {
         assert.equal(h.log.popout, 1);
     });
 
-    test("refresh：以 force=true 重新抓取所有資料集，區塊回到載入中", async () => {
+    test("refresh：以 force=true 重新抓取所有資料集，期間保留原內容", async () => {
         const h = setup();
         h.card.load(CTX_2330);
         await h.resolveAll();
@@ -813,9 +547,14 @@ describe("InfoCard 互動（事件委派）", () => {
         const again = h.calls.slice(before);
         assert.deepEqual(again.map((c) => c.name).sort(), [...DATASET_NAMES].sort());
         assert.ok(again.every((c) => c.force && c.stockId === "2330"));
-        for (const id of SECTION_IDS) assert.equal(h.state(id), "loading", id);
+        for (const id of SECTION_IDS) {
+            assert.notEqual(h.state(id), "loading", `${id} keeps its content`);
+            assert.equal(h.section(id).getAttribute("aria-busy"), "true", id);
+        }
+        assert.equal(h.el().querySelectorAll(".fi-skel").length, 0);
+        assert.equal(h.status().textContent, "更新中…");
         await h.resolveAll();
-        for (const id of SECTION_IDS) assert.notEqual(h.state(id), "loading", id);
+        for (const id of SECTION_IDS) assert.equal(h.section(id).getAttribute("aria-busy"), null, id);
     });
 
     const navCases: Array<{ title: string; init: MouseEventInit; intercepted: boolean }> = [
@@ -860,18 +599,31 @@ describe("InfoCard 掛載", () => {
         assert.equal(h.state("basic"), "ready");
     });
 
-    test("ensureMounted（嵌入模式）：富果重繪頁首後掛回新的頁首", () => {
+    test("ensureMounted（嵌入模式）：富果重繪頁首後仍位於新頁首之後；一起被移除時重新掛上", () => {
         const h = setup({ settings: { position: "default" } });
         h.card.load(CTX_2330);
-        const oldHeader = h.doc.querySelector(".card-group-header");
+        const oldHeader = h.doc.querySelector<HTMLElement>(".card-group-header");
         assert.ok(oldHeader);
+        // 新頁首插在卡片後面（卡片變成在頁首之前）
         const fresh = oldHeader.cloneNode(true) as HTMLElement;
-        fresh.querySelector(`#${CARD_ID}`)?.remove();
-        oldHeader.replaceWith(fresh);
-        assert.equal(h.el().isConnected, false);
+        oldHeader.remove();
+        h.el().after(fresh);
         h.card.ensureMounted();
-        assert.equal(h.el().parentElement, fresh);
+        assert.equal(fresh.nextElementSibling, h.el());
+
+        h.el().remove();
+        h.card.ensureMounted();
+        assert.equal(fresh.nextElementSibling, h.el());
         assert.equal(h.doc.querySelectorAll(`#${CARD_ID}`).length, 1);
+    });
+
+    test("ensureMounted（嵌入模式）：頁首與卡片之間有其他元素時不反覆搬移", () => {
+        const h = setup({ settings: { position: "default" } });
+        h.card.load(CTX_2330);
+        const between = h.doc.createElement("div");
+        h.el().before(between);
+        h.card.ensureMounted();
+        assert.equal(between.nextElementSibling, h.el());
     });
 
     test("ensureMounted 在尚未載入或已移除時不做事", () => {
@@ -900,5 +652,5 @@ describe("InfoCard 掛載", () => {
 });
 
 beforeEach(() => {
-    assert.equal(current, null, "previous test cleaned up");
+    assert.ok(isClean(), "previous test cleaned up");
 });

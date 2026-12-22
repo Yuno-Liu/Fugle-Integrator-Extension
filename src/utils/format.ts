@@ -64,6 +64,21 @@ export function fmtSigned(value: number | null | undefined, digits = 0): string 
     return value > 0 && text !== fmtNumber(0, digits) ? `+${text}` : text;
 }
 
+/**
+ * 小數位數不固定的數值（例如每股股利）：至少 min 位、至多 max 位，去除多餘的 0。
+ * @example fmtDecimal(5) → "5.00"；fmtDecimal(4.99978) → "4.9998"
+ */
+export function fmtDecimal(value: number | null | undefined, min = 2, max = 4): string {
+    if (value === null || value === undefined || !Number.isFinite(value)) return EMPTY;
+    const fraction = value.toFixed(max).split(".")[1] ?? "";
+    return fmtNumber(value, Math.max(min, fraction.replace(/0+$/, "").length));
+}
+
+/** 日期顯示統一使用 "/" 分隔（"2026-12-18" → "2026/12/18"） */
+export function fmtDate(date: string): string {
+    return date.replaceAll("-", "/");
+}
+
 /** 百分比；signed = true 時正數加 "+" */
 export function fmtPercent(value: number | null | undefined, digits = 2, signed = false): string {
     if (value === null || value === undefined || !Number.isFinite(value)) return EMPTY;

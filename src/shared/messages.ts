@@ -8,8 +8,8 @@
  * background 因此不會成為任意網址的代理，Token 也不會進入網頁環境。
  */
 
-import type { BasicInfo, CapacityItem, CategoryType, EtfHolding, MajorSummary, MarketSnapshot, RatingItem, RelatedGroups, RelatedStock, Relations, SearchResults } from "./types";
-import { STOCK_ID_PATTERN } from "./constants";
+import type { AlertSummary, Announcement, BasicInfo, CapacityItem, CategoryType, CompareItem, DividendItem, EtfHolding, HoldersSummary, MajorSummary, MarginDay, MarketSnapshot, QuarterItem, RatingItem, RelatedGroups, RelatedStock, Relations, RevenueMonth, SearchResults, StockDbStatus, ValuationHistory } from "./types";
+import { LIMITS, STOCK_ID_PATTERN } from "./constants";
 
 /** 各資料集的回傳型別 */
 export interface DatasetMap {
@@ -23,18 +23,37 @@ export interface DatasetMap {
     capacity: CapacityItem[];
     major: MajorSummary;
     market: MarketSnapshot;
+    revenue: RevenueMonth[];
+    dividends: DividendItem[];
+    margin: MarginDay[];
+    /** 近 5 年沒有任何估值資料時為 null */
+    valuation: ValuationHistory | null;
+    quarterly: QuarterItem[];
+    /** 以下三項需使用者授權；未授權時錯誤代碼為 "permission" */
+    alerts: AlertSummary;
+    holders: HoldersSummary | null;
+    announcements: Announcement[];
 }
 
 export type DatasetName = keyof DatasetMap;
 
-export const DATASET_NAMES: readonly DatasetName[] = ["basic", "industry", "concept", "group", "relations", "ratings", "etf", "capacity", "major", "market"];
+export const DATASET_NAMES: readonly DatasetName[] = ["basic", "industry", "concept", "group", "relations", "ratings", "etf", "capacity", "major", "market", "revenue", "dividends", "margin", "valuation", "quarterly", "alerts", "holders", "announcements"];
 
 export type Request =
-    | { type: "dataset"; name: DatasetName; stockId: string; force?: boolean }
+    | { type: "dataset"; name: DatasetName; stockId: string; force?: boolean; freshAfter?: number }
     | { type: "related"; stockId: string; extra: Partial<Record<CategoryType, string[]>>; limit: number }
     | { type: "category"; categoryType: CategoryType; name: string; exclude?: string }
     | { type: "search"; query: string }
+    /** 查詢多檔個股的名稱（自選、最近瀏覽）；查無者略過 */
+    | { type: "stocks"; codes: string[] }
+    /** 多檔並排比較 */
+    | { type: "compare"; codes: string[] }
+    | { type: "dbStatus" }
+    /** 立即從 GitHub 下載最新的股票資料庫 */
+    | { type: "refreshDb" }
     | { type: "clearCache" }
+    /** 確認已儲存的 FinMind Token 是否有效（Token 由 background 自行讀取，不放在訊息中） */
+    | { type: "checkToken" }
     | { type: "openOptions" }
     | { type: "ping" };
 
@@ -51,14 +70,21 @@ export interface ResponseMap {
     related: RelatedGroups;
     category: RelatedStock[];
     search: SearchResults;
+    stocks: RelatedStock[];
+    compare: CompareItem[];
+    dbStatus: StockDbStatus;
+    /** updated：是否成功取得遠端版本 */
+    refreshDb: { updated: boolean; status: StockDbStatus };
     clearCache: { cleared: true };
+    /** 無法判斷（連線失敗、額度用盡）時以錯誤回報 */
+    checkToken: { valid: boolean };
     openOptions: { opened: true };
     ping: { version: string };
 }
 
 /**
  * 回應格式。失敗時 code 為機器可判讀的錯誤類型：
- * http-<狀態碼>、timeout、payload、network、invalid、unknown
+ * http-<狀態碼>、timeout、payload、network、permission（選用功能未授權）、invalid、unknown
  */
 export type Response<T> = { ok: true; data: T } | { ok: false; error: string; code?: string };
 
@@ -78,7 +104,7 @@ export function parseRequest(value: unknown): Request | null {
     switch (v.type) {
         case "dataset":
             if (!stockOk(v.stockId) || typeof v.name !== "string" || !(DATASET_NAMES as readonly string[]).includes(v.name)) return null;
-            return { type: "dataset", name: v.name as DatasetName, stockId: v.stockId, force: v.force === true };
+            return { type: "dataset", name: v.name as DatasetName, stockId: v.stockId, force: v.force === true, ...(typeof v.freshAfter === "number" && Number.isFinite(v.freshAfter) ? { freshAfter: v.freshAfter } : {}) };
         case "related": {
             if (!stockOk(v.stockId) || typeof v.limit !== "number" || !Number.isFinite(v.limit) || v.limit < 1 || v.limit > 500) return null;
             const extraIn = (typeof v.extra === "object" && v.extra !== null ? v.extra : {}) as Record<string, unknown>;
@@ -94,7 +120,16 @@ export function parseRequest(value: unknown): Request | null {
         case "search":
             if (typeof v.query !== "string" || v.query.length > 100) return null;
             return { type: "search", query: v.query };
+        case "stocks":
+            if (!Array.isArray(v.codes) || v.codes.length > LIMITS.watchlist || !v.codes.every(stockOk)) return null;
+            return { type: "stocks", codes: v.codes };
+        case "compare":
+            if (!Array.isArray(v.codes) || v.codes.length < 1 || v.codes.length > LIMITS.compare || !v.codes.every(stockOk)) return null;
+            return { type: "compare", codes: [...new Set(v.codes)] };
+        case "dbStatus":
+        case "refreshDb":
         case "clearCache":
+        case "checkToken":
         case "openOptions":
         case "ping":
             return { type: v.type };

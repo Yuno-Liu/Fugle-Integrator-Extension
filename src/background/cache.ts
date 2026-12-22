@@ -52,6 +52,26 @@ export interface FetchPolicy {
      * 讓跨日後網路失敗仍能回退到最近一次成功的資料。必須是 https 網址。
      */
     cacheKey?: string;
+    /**
+     * 搭配 force：取得時間不早於此時刻的快取視為最新。
+     * 訊息逾時重送時，已完成的項目不必再抓一次，只等尚未完成的。
+     */
+    freshAfter?: number;
+    /** 回應格式：text 會把原始字串直接交給 transform（預設 json） */
+    format?: "json" | "text";
+    /**
+     * 來源以 403 / 503 阻擋時，這段時間內對同一主機不再送出請求、直接回報相同錯誤（force 時略過）。
+     * 📌 以主機為單位：Cloudflare 阻擋的是整個來源，逐檔重試必定失敗，還會把瀏覽的股票送給第三方。
+     */
+    failureTtlMs?: number;
+    /** 帶 Authorization 的請求被拒絕（400 / 401 / 403）時，改以不帶 Authorization 的方式重試一次 */
+    anonymousRetry?: boolean;
+}
+
+/** 載入選項（由訊息帶入） */
+export interface LoadOptions {
+    force?: boolean;
+    freshAfter?: number;
 }
 
 export interface CacheResult<T> {
@@ -61,7 +81,11 @@ export interface CacheResult<T> {
 }
 
 export class HttpError extends Error {
-    constructor(readonly status: number) {
+    constructor(
+        readonly status: number,
+        /** 來源主機，用於判斷 FinMind 額度等來源專屬的錯誤 */
+        readonly host: string = ""
+    ) {
         super(`HTTP ${status}`);
         this.name = "HttpError";
     }
@@ -81,10 +105,36 @@ interface MemoryEntry {
     value: unknown;
 }
 
+/** 選用功能尚未由使用者授權 */
+export class PermissionError extends Error {
+    constructor() {
+        super("此功能尚未啟用，請到設定頁授權");
+        this.name = "PermissionError";
+    }
+}
+
+/** 授權可能無效的狀態碼。📌 FinMind 對無效的 Token 回應 400，與參數錯誤相同 */
+export const isAuthRejected = (status: number): boolean => status === 400 || status === 401 || status === 403;
+
+const isBlocked = (status: number): boolean => status === 403 || status === 503;
+
+const hostOf = (url: string): string => {
+    try {
+        return new URL(url).hostname;
+    } catch {
+        return "";
+    }
+};
+
+/** 阻擋紀錄在持久快取中的鍵（與一般項目一起清除） */
+const failureKey = (host: string): string => `https://${host}/.fi-blocked`;
+
 export class JsonCache {
     private readonly memory = new Map<string, MemoryEntry>();
     private readonly inflight = new Map<string, Promise<CacheResult<unknown>>>();
     private storePromise: Promise<Cache | null> | null = null;
+    /** 主機 → 最近一次被阻擋的時間與狀態碼 */
+    private readonly failures = new Map<string, { at: number; status: number }>();
 
     constructor(
         private readonly deps: CacheDeps,
@@ -98,15 +148,15 @@ export class JsonCache {
         if (key !== url) this.assertAllowed(key);
         const started = this.deps.now();
 
-        if (!policy.force) {
-            const fresh = await this.readFresh(key, policy.ttlMs, transform);
+        if (!policy.force || policy.freshAfter !== undefined) {
+            const fresh = await this.readFresh(key, policy, transform);
             log.debug("cache", fresh ? "hit" : "miss", this.deps.now() - started, "ms", url);
             if (fresh) return fresh;
         }
 
         let pending = this.inflight.get(key) as Promise<CacheResult<T>> | undefined;
         if (!pending) {
-            pending = this.fetchAndStore(url, key, policy, transform);
+            pending = this.fetchUnlessBlocked(url, key, policy, transform);
             this.inflight.set(key, pending);
             const clear = (): void => {
                 if (this.inflight.get(key) === pending) this.inflight.delete(key);
@@ -120,7 +170,7 @@ export class JsonCache {
             return result;
         } catch (error) {
             log.debug("fetch failed", this.deps.now() - started, "ms", url, error);
-            const stale = await this.readStale(key, policy.staleIfErrorMs ?? 0, transform);
+            const stale = await this.readStale(key, policy, transform);
             if (stale) return stale;
             throw error;
         }
@@ -129,6 +179,7 @@ export class JsonCache {
     /** 清除全部快取 */
     async clear(): Promise<void> {
         this.memory.clear();
+        this.failures.clear();
         if (this.deps.caches) {
             await this.deps.caches.delete(this.options.cacheName);
             this.storePromise = null;
@@ -180,17 +231,19 @@ export class JsonCache {
         }
     }
 
-    private async readFresh<T>(url: string, ttlMs: number, transform: (json: unknown) => T): Promise<CacheResult<T> | null> {
+    private async readFresh<T>(url: string, policy: FetchPolicy, transform: (json: unknown) => T): Promise<CacheResult<T> | null> {
         const now = this.deps.now();
+        const notBefore = policy.force ? (policy.freshAfter ?? Infinity) : -Infinity;
+        const isFresh = (at: number): boolean => now - at < policy.ttlMs && at >= notBefore;
         const mem = this.memory.get(url);
-        if (mem && now - mem.at < ttlMs) {
+        if (mem && isFresh(mem.at)) {
             this.remember(url, mem.at, mem.value); // LRU：移到最新
             return { value: mem.value as T, fetchedAt: mem.at, stale: false };
         }
         const stored = await this.readPersistent(url);
-        if (stored && now - stored.at < ttlMs) {
+        if (stored && isFresh(stored.at)) {
             try {
-                const value = transform(JSON.parse(stored.text));
+                const value = transform(decode(stored.text, policy));
                 this.remember(url, stored.at, value);
                 return { value, fetchedAt: stored.at, stale: false };
             } catch {
@@ -200,7 +253,8 @@ export class JsonCache {
         return null;
     }
 
-    private async readStale<T>(url: string, maxStaleMs: number, transform: (json: unknown) => T): Promise<CacheResult<T> | null> {
+    private async readStale<T>(url: string, policy: FetchPolicy, transform: (json: unknown) => T): Promise<CacheResult<T> | null> {
+        const maxStaleMs = policy.staleIfErrorMs ?? 0;
         if (maxStaleMs <= 0) return null;
         const now = this.deps.now();
         const mem = this.memory.get(url);
@@ -208,7 +262,7 @@ export class JsonCache {
         const stored = await this.readPersistent(url);
         if (stored && now - stored.at <= maxStaleMs) {
             try {
-                return { value: transform(JSON.parse(stored.text)), fetchedAt: stored.at, stale: true };
+                return { value: transform(decode(stored.text, policy)), fetchedAt: stored.at, stale: true };
             } catch {
                 return null;
             }
@@ -216,15 +270,44 @@ export class JsonCache {
         return null;
     }
 
+    /** 來源近期已阻擋時直接回報相同錯誤；否則送出請求，並記錄 / 清除阻擋狀態 */
+    private async fetchUnlessBlocked<T>(url: string, key: string, policy: FetchPolicy, transform: (json: unknown) => T): Promise<CacheResult<T>> {
+        if (!policy.failureTtlMs) return this.fetchAndStore(url, key, policy, transform);
+        const host = hostOf(url);
+        if (!policy.force) {
+            const failure = await this.readFailure(host);
+            if (failure && this.deps.now() - failure.at < policy.failureTtlMs) throw new HttpError(failure.status, host);
+        }
+        try {
+            const result = await this.fetchAndStore(url, key, policy, transform);
+            this.failures.delete(host);
+            void this.deletePersistent(failureKey(host));
+            return result;
+        } catch (error) {
+            if (error instanceof HttpError && isBlocked(error.status)) {
+                const at = this.deps.now();
+                this.failures.set(host, { at, status: error.status });
+                // Service Worker 閒置約 30 秒就會停止，只記在記憶體幾乎沒有作用
+                void this.writePersistent(failureKey(host), String(error.status), at);
+            }
+            throw error;
+        }
+    }
+
+    private async readFailure(host: string): Promise<{ at: number; status: number } | null> {
+        const known = this.failures.get(host);
+        if (known) return known;
+        const stored = await this.readPersistent(failureKey(host));
+        const status = Number(stored?.text);
+        if (!stored || !isBlocked(status)) return null;
+        const failure = { at: stored.at, status };
+        this.failures.set(host, failure);
+        return failure;
+    }
+
     private async fetchAndStore<T>(url: string, key: string, policy: FetchPolicy, transform: (json: unknown) => T): Promise<CacheResult<T>> {
         const text = await this.fetchText(url, policy);
-        let json: unknown;
-        try {
-            json = JSON.parse(text);
-        } catch {
-            throw new PayloadError("回應不是有效的 JSON");
-        }
-        const value = transform(json);
+        const value = transform(decode(text, policy));
         const at = this.deps.now();
         this.remember(key, at, value);
         void this.writePersistent(key, text, at);
@@ -232,6 +315,17 @@ export class JsonCache {
     }
 
     private async fetchText(url: string, policy: FetchPolicy): Promise<string> {
+        try {
+            return await this.request(url, policy);
+        } catch (error) {
+            const { Authorization, ...headers } = policy.headers ?? {};
+            if (!policy.anonymousRetry || !Authorization || !(error instanceof HttpError) || !isAuthRejected(error.status)) throw error;
+            log.debug("retry without token", error.status, url);
+            return this.request(url, { ...policy, headers });
+        }
+    }
+
+    private async request(url: string, policy: FetchPolicy): Promise<string> {
         const controller = new AbortController();
         let timedOut = false;
         const timer = setTimeout(() => {
@@ -247,7 +341,7 @@ export class JsonCache {
             });
             // 被重新導向到白名單以外的主機時拒絕使用（防止成為任意網址代理）
             if (res.redirected && !this.isAllowed(res.url)) throw new Error("不允許的重新導向");
-            if (!res.ok) throw new HttpError(res.status);
+            if (!res.ok) throw new HttpError(res.status, hostOf(url));
             return await res.text();
         } catch (error) {
             if (timedOut) throw new TimeoutError();
@@ -285,6 +379,14 @@ export class JsonCache {
         }
     }
 
+    private async deletePersistent(url: string): Promise<void> {
+        try {
+            await (await this.store())?.delete(url);
+        } catch {
+            // 刪除失敗：最多維持到阻擋紀錄過期
+        }
+    }
+
     private async writePersistent(url: string, text: string, at: number): Promise<void> {
         try {
             const store = await this.store();
@@ -295,17 +397,31 @@ export class JsonCache {
     }
 }
 
+/** 依格式解碼快取或網路取得的文字 */
+function decode(text: string, policy: FetchPolicy): unknown {
+    if (policy.format === "text") return text;
+    try {
+        return JSON.parse(text);
+    } catch {
+        throw new PayloadError("回應不是有效的 JSON");
+    }
+}
+
 /** 錯誤類型代碼（供 content script 判斷，例如 FindBillion 的 http-403） */
 export function errorCode(error: unknown): string {
     if (error instanceof HttpError) return `http-${error.status}`;
     if (error instanceof TimeoutError) return "timeout";
     if (error instanceof PayloadError) return "payload";
+    if (error instanceof PermissionError) return "permission";
     if (error instanceof TypeError) return "network";
     return "unknown";
 }
 
+const FINMIND_HOST = "api.finmindtrade.com";
+
 /** 將錯誤轉為給使用者看的簡短訊息 */
 export function describeError(error: unknown): string {
+    if (error instanceof HttpError && error.host === FINMIND_HOST && (error.status === 402 || error.status === 429)) return "FinMind 請求次數已達上限，稍後再試，或在設定頁填入免費 Token";
     if (error instanceof HttpError) return error.status === 403 ? "來源拒絕存取（HTTP 403）" : `來源錯誤（HTTP ${error.status}）`;
     if (error instanceof TimeoutError) return "連線逾時";
     if (error instanceof PayloadError) return "資料格式錯誤";

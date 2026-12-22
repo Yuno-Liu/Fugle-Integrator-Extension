@@ -1,7 +1,7 @@
 {
     "manifest_version": 3,
     "name": "富果整合器 - Fugle Integrator",
-    "version": "2.1.0",
+    "version": "2.2.0",
     "description": "在富果個股頁整合產業鏈、主力與法人籌碼、機構評等、財務指標等外部資料，並提供分析網站快捷連結",
     "minimum_chrome_version": "116",
     "permissions": [
@@ -13,6 +13,25 @@
         "https://api.finmindtrade.com/*",
         "https://www.findbillion.com/*"
     ],
+    "optional_host_permissions": [
+        "https://www.twse.com.tw/*",
+        "https://www.tpex.org.tw/*",
+        "https://opendata.tdcc.com.tw/*",
+        "https://openapi.twse.com.tw/*"
+    ],
+    "icons": {
+        "16": "icons/icon16.png",
+        "32": "icons/icon32.png",
+        "48": "icons/icon48.png",
+        "128": "icons/icon128.png"
+    },
+    "action": {
+        "default_title": "富果整合器設定",
+        "default_icon": {
+            "16": "icons/icon16.png",
+            "32": "icons/icon32.png"
+        }
+    },
     "background": {
         "service_worker": "background.js"
     },
