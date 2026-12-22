@@ -30,6 +30,10 @@ describe("checkFinmindToken", () => {
         for (const status of [400, 401, 403]) assert.equal(await setup({ status }).check("bad"), false);
     });
 
+    test("被拒絕，而不帶 Token 的額度已用完 → 仍是無效", async () => {
+        for (const status of [402, 429]) assert.equal(await setup({ status: 400 }, { status }).check("bad"), false);
+    });
+
     test("來源本身異常、額度用盡、沒有 Token → 拋錯（無法判斷），不說成無效", async () => {
         const isStatus = (status: number) => (e: unknown) => e instanceof HttpError && e.status === status;
         await assert.rejects(setup({ status: 400 }, { status: 400 }).check("t"), isStatus(400));

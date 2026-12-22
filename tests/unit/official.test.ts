@@ -119,6 +119,13 @@ describe("重大訊息", () => {
         );
     });
 
+    test("數字實體還原成文字；無效字碼保留原文", () => {
+        const row = { 發言日期: "1151221", 發言時間: "80000", 公司代號: "6121", "主旨 ": "重&#24198;市&#x5340;", 說明: "&#55296;&#1114112;&#7;&amp;" };
+        const a = parseAnnouncements([row]).get("6121")?.[0];
+        assert.equal(a?.subject, "重庆市區");
+        assert.equal(a?.detail, "&#55296;&#1114112;&#7;&amp;");
+    });
+
     test("空清單與格式不符", () => {
         assert.equal(parseAnnouncements([]).size, 0);
         assert.throws(() => parseAnnouncements([{ a: 1 }]), PayloadError);

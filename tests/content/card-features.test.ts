@@ -661,6 +661,22 @@ describe("更多動作", () => {
             assert.match(text, /未載入.*注意/);
         });
 
+        for (const [reason, error] of [["更新失敗", new Error("offline")], ["授權被撤銷", denied()]] as const) {
+            test(`重大訊息先前是空的，${reason} → 匯出列為未載入，不寫成沒有公告`, async () => {
+                const h = setup({ settings: { sections: { announcements: true } } });
+                h.card.load(CTX_2330);
+                await h.resolveAll({ data: { ...DATA_2330, announcements: [] } });
+                assert.match(await copy(h), /最近一日沒有公告/);
+                h.clock.ms += 7_200_000;
+                h.click("[data-action='refresh']");
+                await h.reject("announcements", error);
+                await h.resolveAll();
+                const text = await copy(h);
+                assert.doesNotMatch(text, /最近一日沒有公告/);
+                assert.match(text, /未載入.*重大訊息/);
+            });
+        }
+
         test("所有資料都載入失敗 → 仍提示尚未載入，不匯出空內容", async () => {
             const h = setup();
             h.card.load(CTX_2330);
